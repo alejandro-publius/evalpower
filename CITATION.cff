@@ -2,12 +2,20 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "evalpower: does this eval have enough data to support its verdict?"
 abstract: >-
-  Checks whether a pass/fail eval result set has enough data to support the
-  verdict it printed. Reports Wilson score and bootstrap percentile
-  intervals per dimension, three way PASS/FAIL/INDETERMINATE verdicts,
-  Benjamini-Hochberg adjustment for testing several dimensions against the
-  same threshold at once, and the closed form sample size that would resolve
-  an indeterminate dimension.
+  Checks whether an eval result set has enough data to support the verdict it
+  printed. Reports Wilson score and bootstrap percentile intervals per
+  dimension, three way PASS/FAIL/INDETERMINATE verdicts, Benjamini-Hochberg
+  adjustment for testing several dimensions against the same threshold at
+  once, and the closed form sample size that would resolve an indeterminate
+  dimension. Asks the same question of AI control evaluations, where the
+  load-bearing number is an audit budget set at a percentile of a finite
+  sample of benign monitor scores: that makes it an order statistic, so the
+  rate it delivers is exactly Beta distributed for any continuous score
+  distribution, and its precision is governed by the number of benign
+  observations above the threshold rather than by the size of the benign
+  sample. Reads Inspect AI eval logs directly, including the honest and
+  attack runs of a control evaluation, without importing the harness that
+  wrote them.
 type: software
 version: "0.1.0"
 date-released: "2026-09-07"
@@ -15,6 +23,9 @@ license: MIT
 repository-code: "https://github.com/alejandro-publius/evalpower"
 keywords:
   - evaluation
+  - ai-control
+  - order-statistics
+  - inspect-ai
   - statistics
   - confidence-interval
   - ai-safety
