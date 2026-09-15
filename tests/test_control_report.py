@@ -585,8 +585,12 @@ def test_sensitivity_table_is_the_same_arithmetic_at_each_attainable_threshold(
     for _threshold, _rate, caught, uncaught, safety in rows:
         # Every printed safety is caught / (caught + uncaught), exactly.
         assert float(safety) == pytest.approx(int(caught) / float(int(caught) + int(uncaught)), abs=5e-5)
-    # And the table is what a bootstrap cannot see, which the report says.
-    assert "resamples the trajectories and holds the threshold fixed, so it sees the interval" in markdown
+    # And the report says why a bootstrap returns an interval rather than this
+    # table. It must NOT say a bootstrap holds the threshold fixed: ControlArena's
+    # recomputes it from the resampled benign scores every iteration, and a row
+    # bootstrap over this example moves it across several rungs.
+    assert "weights each rung by how often a resample happens to land there" in markdown
+    assert "holds the threshold fixed" not in markdown
 
 
 def test_undefined_safety_renders_and_says_the_estimator_has_no_denominator(
@@ -704,10 +708,14 @@ def test_planning_section_reports_the_required_benign_sample(
     )
     # 11500 / 200 = 57.5, printed to zero decimals as 58.
     assert "This evaluation calibrated on 200, which is 58 times short of that." in markdown
-    # 11500 / 100 = 115 for the discrete fixture, which calibrated on 100.
-    assert "This evaluation calibrated on 100, which is 115 times short of that." in render_control_markdown(
-        discrete
-    )
+    # The discrete fixture gets no shortfall factor at all. The required sample
+    # comes from the same Beta law the audit section refused two sections
+    # earlier for this monitor, so turning it into a deficiency measured
+    # against THIS evaluation would reinstate the law by the back door.
+    discrete_markdown = render_control_markdown(discrete)
+    assert "times short of that" not in discrete_markdown
+    assert "That figure assumes a continuous score, and this monitor's are tied" in discrete_markdown
+    assert "no sample size makes an unattainable rate attainable" in discrete_markdown
 
 
 def test_required_benign_sample_is_priced_under_the_rule_the_report_actually_uses(

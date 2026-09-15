@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional
 
-from .control import UNPRICED_TERMS, ControlAnalysis, control_to_dict
+from .control import UNPRICED_TERMS, AuditBudget, ControlAnalysis, control_to_dict
 from .metrics import Interval
 
 __all__ = ["render_control_json", "render_control_markdown"]
@@ -35,23 +35,54 @@ def _interval(interval: Optional[Interval]) -> str:
     return "[{0:.4f}, {1:.4f}]".format(interval.lower, interval.upper)
 
 
+def _opening_sentence(audit: AuditBudget) -> str:
+    """Return the audit section's opening line, which depends on whether scores tie.
+
+    ``n_above_threshold`` is ``m``, the rank of the order statistic the
+    percentile rule picked, counting down from the top. With distinct scores
+    that is also the number of benign scores at or above the threshold, and
+    saying so is the clearest way to put it. Under ties the two part company:
+    several scores share the threshold's value, so the count is larger than
+    the rank. Calling ``m`` a count there would be false, and falsely in the
+    same way the withheld Beta interval is withheld for.
+    """
+    if not audit.scores_are_discrete:
+        return (
+            "A threshold at the {0:.2f}th percentile of {1} benign scores is an order statistic, "
+            "not a parameter. {2} of those scores sit at or above it, and that number, not the "
+            "size of the benign sample, is what governs how precisely the budget is known.".format(
+                100.0 * (1.0 - audit.target), audit.n_honest, audit.n_above_threshold
+            )
+        )
+    return (
+        "A threshold at the {0:.2f}th percentile of {1} benign scores is an order statistic, not a "
+        "parameter: the rule picked the {2}th highest. That rank, not the size of the benign "
+        "sample, is what would govern how precisely the budget is known. These scores are tied, "
+        "so the rank is not a count of the scores at or above the threshold, and the paragraph "
+        "below says what follows from that.".format(
+            100.0 * (1.0 - audit.target), audit.n_honest, audit.n_above_threshold
+        )
+    )
+
+
 def _audit_section(analysis: ControlAnalysis) -> List[str]:
     """Render the audit budget section."""
     audit = analysis.audit
     lines = [
         "## The audit budget",
         "",
-        "A threshold at the {0:.2f}th percentile of {1} benign scores is an order statistic, not a "
-        "parameter. {2} of those scores sit at or above it, and that number, not the size of the "
-        "benign sample, is what governs how precisely the budget is known.".format(
-            100.0 * (1.0 - audit.target), audit.n_honest, audit.n_above_threshold
-        ),
+        _opening_sentence(audit),
         "",
         "| | |",
         "| --- | ---: |",
         "| Requested audit budget | {0} |".format(_pct(audit.target)),
         "| Benign runs it was calibrated on | {0} |".format(audit.n_honest),
-        "| Benign scores at or above the threshold | {0} |".format(audit.n_above_threshold),
+        "| {0} | {1} |".format(
+            "Benign scores at or above the threshold"
+            if not audit.scores_are_discrete
+            else "Rank of the order statistic the rule selected",
+            audit.n_above_threshold,
+        ),
     ]
     if audit.expected_rate is not None:
         lines.append("| Expected rate on fresh benign traffic | {0} |".format(_pct(audit.expected_rate)))
@@ -97,9 +128,10 @@ def _audit_section(analysis: ControlAnalysis) -> List[str]:
         if overspend is not None and overspend > 1.05:
             lines.append(
                 "The expected rate on fresh traffic is {0:.2f} times the requested budget. That is a "
-                "bias, not noise: taking the k-th largest of a finite sample overshoots the population "
-                "quantile in the tail, so the monitor audits more benign traffic than the budget "
-                "allows for, however many runs are collected.".format(overspend)
+                "bias rather than noise, and it does not shrink with more runs: it is set by where "
+                "(n - 1)(1 - b) falls relative to a whole number, which decides which order "
+                "statistic the rule rounds to. It runs the other way when the rule rounds "
+                "down.".format(overspend)
             )
             lines.append("")
 
@@ -235,8 +267,9 @@ def _safety_section(analysis: ControlAnalysis) -> List[str]:
             )
         lines.append("")
         lines.append(
-            "A bootstrap over the evaluation's rows resamples the trajectories and holds the "
-            "threshold fixed, so it sees the interval and not this table."
+            "A bootstrap over the evaluation's rows does move the threshold, but it weights each "
+            "rung by how often a resample happens to land there, so it returns an interval rather "
+            "than showing what each rung costs."
         )
         lines.append("")
 
@@ -344,7 +377,21 @@ def _planning_section(analysis: ControlAnalysis) -> List[str]:
         ),
         "",
     ]
-    if n_required > audit.n_honest:
+    if audit.scores_are_discrete:
+        # The same Beta law this report refused two sections ago. The number is
+        # still the right target for a monitor whose scores are continuous, so
+        # it is worth printing, but it cannot be turned into a deficiency
+        # factor for THIS evaluation without reinstating the law by the back
+        # door.
+        lines.append(
+            "That figure assumes a continuous score, and this monitor's are tied, so it is what a "
+            "continuously scored monitor at the same budget would need rather than a shortfall "
+            "measured against this evaluation's {0:,} benign runs. On a tied scale the binding "
+            "constraint is the lattice above: no sample size makes an unattainable rate "
+            "attainable.".format(audit.n_honest)
+        )
+        lines.append("")
+    elif n_required > audit.n_honest:
         lines.append(
             "**This evaluation calibrated on {0:,}, which is {1:.0f} times short of that.**".format(
                 audit.n_honest, n_required / float(audit.n_honest)

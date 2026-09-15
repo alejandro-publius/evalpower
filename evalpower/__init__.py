@@ -9,9 +9,12 @@ that output can and cannot support.
 :mod:`evalpower.control` applies the same question to AI control evaluations,
 where the load-bearing number is an audit budget: a threshold set at a
 percentile of a finite sample of benign monitor scores. That makes it an order
-statistic, and the rate it actually delivers is exactly Beta distributed
-whatever the monitor is. At the budgets control evaluations run at, the number
-of benign observations above the threshold is usually a single digit.
+statistic, and the rate it actually delivers is exactly Beta distributed for
+any continuous score distribution. At the budgets control evaluations run at,
+the number of benign observations at or above the threshold is usually a
+single digit. Where the scores are tied, which is what an integer monitor
+produces, the law does not hold and this package withholds it rather than
+reporting it anyway.
 """
 
 from __future__ import annotations

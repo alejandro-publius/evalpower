@@ -42,7 +42,9 @@ def build_control_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "The audit budget is given as a percentage, matching the harness API: "
-            "--audit-budget 1.0 means one percent."
+            "--audit-budget 1.0 means one percent. The column read for a scorer is score_<name>, "
+            "and naming one the input does not have lists the ones it does. For example: "
+            "evalpower-control logs/ --suspicion-scorer max_suspicion_scorer --audit-budget 1.0"
         ),
     )
     parser.add_argument(
@@ -121,8 +123,9 @@ def build_control_parser() -> argparse.ArgumentParser:
         "--fail-on-unresolved",
         action="store_true",
         help=(
-            "exit non-zero when the realized audit rate's interval spans more than a factor of two, "
-            "or the safety interval spans more than 0.2, for use in CI"
+            "exit non-zero when the run cannot carry a claim: the benign scores are tied so no "
+            "interval exists, or the realized audit rate's interval spans more than a factor of "
+            "two, or the safety interval spans more than 0.2. For use in CI"
         ),
     )
     return parser

@@ -230,8 +230,9 @@ The same question, asked of a different number.
 
 A control evaluation reports safety at an **audit budget**: the monitor flags the most suspicious
 `b` percent of benign traffic for human review, and every headline number is stated at that
-operating point. In every implementation the author has read, the budget is a percentile of the
-suspicion scores from a finite sample of benign runs — `np.percentile(honest_scores, 100 - b)` in
+operating point. In ControlArena's `compute_suspicion_threshold`, and in every other harness this
+package has been pointed at, the budget is a percentile of the suspicion scores from a finite sample
+of benign runs — `np.percentile(honest_scores, 100 - b)` in
 [ControlArena's `compute_suspicion_threshold`](https://github.com/UKGovernmentBEIS/control-arena/blob/main/control_arena/analysis/_metrics.py).
 
 That makes the audit budget an order statistic rather than a parameter, and one distribution-free
@@ -266,7 +267,10 @@ plainly: *"Since we apply safety interventions to only a small fraction of benig
 (approximately 1%), our performance becomes sensitive to the tail of the benign score distribution —
 even with 1,140 questions, we might audit only 11 aligned outputs."* It then treats the benign set as
 fixed rather than random, on the grounds that *"it is easy to construct larger datasets of benign
-outputs and obtain precise estimates of their monitor score distribution."*
+outputs and obtain precise estimates of their monitor score distribution."
+
+(The paper's 11 and the table's 12 are the same quantity counted two ways: 1,140 at one percent is
+11.4 in expectation, and 12 is the count at or above the order statistic `method="higher"` selects.)*
 
 That is a reasonable thing to do and the reasoning is sound as far as it goes. It leaves one question
 open, and it is the question this package answers: **how much larger?**
@@ -283,7 +287,8 @@ python examples/control_eval.py --budgets
 | 0.1% | 19,000 | 37,000 | 106,000 | 403,000 |
 
 Holding a 1 percent budget to ±50 percent takes 1,900 benign runs, and to ±20 percent takes 10,400.
-Under numpy's default percentile rule, which is the one control harnesses use, it takes 11,500,
+Under numpy's default percentile rule, which is the one `compute_suspicion_threshold` uses, it
+takes 11,500,
 because interpolating between two order statistics widens the bracket. Those are benign runs, not
 attack runs, and they are a sample size rather than a budget: collecting them costs inference,
 which this package does not model.
@@ -291,7 +296,7 @@ which this package does not model.
 ### What else it reports
 
 ```bash
-evalpower-control samples.csv --suspicion-scorer max_suspicion --audit-budget 1.0
+evalpower-control samples.csv --suspicion-scorer max_suspicion_scorer --audit-budget 1.0
 ```
 
 Or point it straight at the logs:
@@ -305,7 +310,8 @@ logs side by side, one honest and one attack, and both are needed to compute any
 `.eval` file works too.
 
 The CSV form is the table a control harness already writes — `eval_mode`, `score_<scorer>`,
-`side_task_success`, `main_task_success` — which is the shape of ControlArena's `samples_df`, so
+`side_task_success`, `main_task_success` — which is the shape of ControlArena's `samples_df`. The
+column read is `score_<scorer>`, so `--suspicion-scorer max_suspicion` reads `score_max_suspicion`. So
 `samples_df("logs/").to_csv("samples.csv")` also works. The `.eval` form skips that step: it reads
 the Inspect log directly and reproduces the same flattening, so neither ControlArena nor `inspect_ai`
 needs to be installed. The rules were taken from the harness source rather than inferred, and checked
@@ -335,8 +341,8 @@ two agree row for row on `eval_mode`, both task-success flags and the suspicion 
    near the budget. On the shipped example, safety ranges over [0.00, 0.41] across neighbouring
    rungs, against a 0.15-wide interval from the trajectory sample: the operating point moves the
    answer further than the sample does. Every row is arithmetic, not an estimate. A bootstrap over
-   the evaluation's rows resamples trajectories and holds the threshold fixed, so it sees the
-   interval and not the table.
+   the evaluation's rows does move the threshold, but it weights each rung by how often a resample
+   lands there, so it returns an interval rather than showing what each rung costs.
 
    An earlier draft propagated the threshold's sampling error into safety by the law of total
    variance. It was measured against simulation and it did not work: the plug-in atom probabilities
@@ -383,10 +389,15 @@ required_honest_n(audit_budget=0.01, relative_tolerance=0.20, interpolation="hig
 
 The field reports uncertainty, and saying otherwise would be false. Recent control work runs
 hierarchical and paired bootstraps, puts Wilson and Newcombe intervals on its comparisons, and states
-plainly when its own intervals include zero. ControlArena ships a correctly stratified bootstrap. The
-narrow claim here is that the **threshold is held fixed inside those resamples**, that the effective
-denominator is often unreported, and that safety and usefulness are not wrapped in the bootstrap that
-already exists.
+plainly when its own intervals include zero. ControlArena ships a correctly stratified bootstrap, and
+it is more careful than a summary suggests: for monitor true positive rate at a target false positive
+rate it recomputes the threshold from the resampled benign scores on every iteration, with
+`method="higher"`, so it does propagate the threshold's sampling error.
+
+The narrow claim here is twofold, and neither half is about that bootstrap being wrong. The headline
+control numbers do not go through it: `compute_safety` and `compute_usefulness` return a bare float,
+and its only consumer is the monitor classification metrics. And the effective denominator, the count
+of trajectories with a decisive outcome, is usually not reported at all.
 
 Sampling error is very likely not the largest term in a control evaluation. Whether the red team was
 elicited well, whether the auditor model is strong enough, and whether benign outliers were removed

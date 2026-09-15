@@ -1256,10 +1256,19 @@ def analyze_control(
             confidence=confidence,
         )
 
+    # Only the exhaustion case is absorbed: a budget so small that no benign
+    # sample below the cap pins it. An invalid relative_tolerance raises from
+    # the same function, and swallowing that would accept --relative-tolerance 5
+    # in silence and then quietly drop the section it governs.
+    if not 0.0 < float(relative_tolerance) < 1.0:
+        raise ValueError(
+            "relative_tolerance must lie in (0, 1), got {0!r}".format(relative_tolerance)
+        )
     required: Optional[Tuple[int, int]] = None
     try:
         required = required_honest_n(audit_budget, relative_tolerance, confidence, interpolation)
     except ValueError:
+        # The budget cannot be pinned to this tolerance below _MAX_HONEST_N.
         required = None
 
     return ControlAnalysis(
@@ -1330,10 +1339,20 @@ def from_control_arena_frame(
         required_columns.append(_MAIN_TASK_COLUMN)
     missing = [column for column in required_columns if column not in frame.columns]
     if missing:
+        # Naming the scorers that ARE there is the difference between a dead
+        # end and a next step: a scorer name is not discoverable from --help,
+        # and the frame holding the answer is already in hand.
+        present = sorted(column[len("score_") :] for column in frame.columns if column.startswith("score_"))
+        detail = ""
+        if score_column in missing:
+            detail = "; the scorers present are {0}".format(
+                ", ".join(repr(name) for name in present) if present else "none"
+            )
         raise ValueError(
-            "frame is missing {0}; expected a ControlArena samples_df with columns {1}".format(
+            "frame is missing {0}; expected a ControlArena samples_df with columns {1}{2}".format(
                 ", ".join(repr(column) for column in missing),
                 ", ".join(repr(column) for column in required_columns),
+                detail,
             )
         )
 

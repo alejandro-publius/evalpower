@@ -28,7 +28,7 @@ The pieces:
     to handle. Speed is irrelevant here: this is called a handful of times per
     report, not in a loop.
 
-`tests/test_oracle.py` cross-checks all three against scipy, which is a test
+`tests/test_betafn.py` cross-checks all three against scipy, which is a test
 only dependency, so a bug in this file cannot also be a bug in its expected
 values.
 """
