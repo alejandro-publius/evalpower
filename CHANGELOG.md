@@ -60,6 +60,27 @@ All notable changes to this project are documented here. The format follows
   control evaluations report, each cited, and separately for two ControlArena
   code defaults that are labelled as not being calibrations.
 
+- `evalpower.inspect_log`, reading an Inspect AI `.eval` log straight into the
+  frame this package analyses, so `evalpower run.eval` replaces a conversion
+  script. Each sample is a row and each scorer a dimension, with
+  `--dimension-from metadata` to split one scorer by a sample metadata field.
+  A multi-epoch log is refused until `--epochs` says how to handle the
+  repeats, because they are repeated observations of one item rather than new
+  items and no single handling is right in every case: `first` keeps one run
+  per sample, `rows` keeps every run on one `item_id` for a clustered
+  analysis, `separate` treats each run as its own item and overstates
+  precision. Samples the reader cannot grade are counted and reported on
+  stderr and on `frame.attrs`, never dropped in silence, since dropping
+  shrinks the n every interval rests on and moves the rate with it.
+  `inspect_ai` is not imported; an `.eval` file is a zip and the reader opens
+  it directly. Recent Inspect versions compress members with ZSTD, which
+  `zipfile` cannot read before Python 3.14, so `evalpower[inspect]` adds
+  `zstandard` and without it the error names the fix. A numeric scorer with no
+  stated threshold, a log whose samples carry no scores, and a log with
+  several scorers and none named are each refused rather than guessed at.
+  Verified against 50 real Inspect logs spanning two format versions: 46 read,
+  and the four refusals are the intended ones.
+
 ### Verification
 
 - Every claim in `evalpower.control` was put through an adversarial simulation

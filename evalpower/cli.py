@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import warnings
 from pathlib import Path
 from typing import Optional, Sequence
 
 import pandas as pd
 
+from .inspect_log import DEFAULT_CORRECT_VALUES
 from .metrics import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_BOOTSTRAP_SEED,
@@ -22,28 +24,39 @@ from .verdicts import DEFAULT_THRESHOLD, Verdict
 __all__ = ["build_parser", "load_results", "main"]
 
 
-def load_results(path: Path) -> pd.DataFrame:
-    """Load an eval result set from CSV or JSON.
+def load_results(path: Path, **inspect_options: object) -> pd.DataFrame:
+    """Load an eval result set from CSV, JSON, or an Inspect ``.eval`` log.
 
     CSV is read directly. JSON accepts either a list of record objects or an
     object with a ``results`` (or ``rows``) key holding that list. Either way
     each record needs ``item_id``, ``dimension`` and ``passed``.
 
+    An Inspect AI ``.eval`` log is converted by
+    :func:`evalpower.inspect_log.read_inspect_log`, so a run can be analysed
+    without writing a conversion script first.
+
     Args:
-        path: Path to a ``.csv``, ``.json`` or ``.jsonl`` file.
+        path: Path to a ``.csv``, ``.json``, ``.jsonl`` or ``.eval`` file.
+        **inspect_options: Passed through to ``read_inspect_log`` for
+            ``.eval`` inputs, and ignored otherwise.
 
     Returns:
         The results as a DataFrame.
 
     Raises:
         FileNotFoundError: if the path does not exist.
-        ValueError: on an unsupported suffix or an unrecognised JSON shape.
+        ValueError: on an unsupported suffix, an unrecognised JSON shape, or
+            an Inspect log that cannot be read usefully.
     """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError("no such file: {0}".format(path))
 
     suffix = path.suffix.lower()
+    if suffix == ".eval":
+        from .inspect_log import read_inspect_log
+
+        return read_inspect_log(path, **inspect_options)  # type: ignore[arg-type]
     if suffix == ".csv":
         return pd.read_csv(path)
     if suffix == ".jsonl":
@@ -62,7 +75,9 @@ def load_results(path: Path) -> pd.DataFrame:
         if not isinstance(payload, list):
             raise ValueError("JSON results must be a list of records")
         return pd.DataFrame.from_records(payload)
-    raise ValueError("unsupported file type {0!r}; use .csv, .json or .jsonl".format(suffix))
+    raise ValueError(
+        "unsupported file type {0!r}; use .csv, .json, .jsonl or an Inspect .eval log".format(suffix)
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -123,6 +138,47 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the analysis as JSON instead of a markdown report, for scripts and CI",
     )
+    inspect_group = parser.add_argument_group(
+        "Inspect logs",
+        "Only used when the input is an Inspect AI .eval log.",
+    )
+    inspect_group.add_argument(
+        "--scorer",
+        default=None,
+        help="which scorer to read; required when the log has more than one",
+    )
+    inspect_group.add_argument(
+        "--dimension-from",
+        choices=("scorer", "metadata"),
+        default="scorer",
+        help="make each scorer a dimension, or split one scorer by a metadata field (default: %(default)s)",
+    )
+    inspect_group.add_argument(
+        "--metadata-key",
+        default=None,
+        help="the sample metadata field to split on, with --dimension-from metadata",
+    )
+    inspect_group.add_argument(
+        "--correct-values",
+        default=",".join(DEFAULT_CORRECT_VALUES),
+        help="comma separated score values counting as a pass (default: %(default)s)",
+    )
+    inspect_group.add_argument(
+        "--epochs",
+        choices=("rows", "first", "separate"),
+        default=None,
+        help=(
+            "required for a log that ran several epochs: 'first' analyses one run per sample, "
+            "'rows' keeps every run on one item_id for your own clustered analysis, 'separate' "
+            "treats each run as its own item and overstates precision"
+        ),
+    )
+    inspect_group.add_argument(
+        "--numeric-threshold",
+        type=float,
+        default=None,
+        help="the bar for a numeric scorer; without it a numeric log is refused rather than guessed at",
+    )
     parser.add_argument(
         "--fail-on-indeterminate",
         action="store_true",
@@ -148,8 +204,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    correct_values = tuple(value.strip() for value in args.correct_values.split(",") if value.strip())
+    if not correct_values:
+        print(
+            "evalpower: --correct-values is empty, so nothing could count as a pass and every "
+            "item would score as a failure",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
-        frame = load_results(args.results)
+        # The reader warns when it could not grade every sample. That warning
+        # changes what the report means, so it belongs on stderr as a plain
+        # sentence rather than as a Python warning pointing into this file.
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            frame = load_results(
+                args.results,
+                scorer=args.scorer,
+                dimension_from=args.dimension_from,
+                metadata_key=args.metadata_key,
+                correct_values=correct_values,
+                numeric_threshold=args.numeric_threshold,
+                epochs=args.epochs,
+            )
+        for warning in raised:
+            print("evalpower: {0}".format(warning.message), file=sys.stderr)
         analysis = analyze(
             frame,
             threshold=args.threshold,

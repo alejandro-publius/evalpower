@@ -21,11 +21,18 @@ classifiers = [
 dependencies = ["numpy>=1.21", "pandas>=1.3"]
 
 [project.optional-dependencies]
+# Inspect AI compresses recent .eval logs with ZSTD, which Python's zipfile
+# cannot read before 3.14. evalpower reads those logs without importing
+# inspect_ai at all, so this is the only thing it needs, and only for logs
+# written by a recent Inspect.
+inspect = ["zstandard>=0.21"]
 # statsmodels and scipy are test-only: tests/test_oracle.py cross-checks the
 # Wilson interval and score test against statsmodels' independent
 # implementation, so a shared bug in evalpower's own arithmetic cannot also
 # be a shared bug in the expected value.
-test = ["pytest>=7.0", "statsmodels>=0.14", "scipy>=1.10"]
+# zstandard is here as well as in [inspect] so that CI exercises the ZSTD
+# path rather than only the deflate one.
+test = ["pytest>=7.0", "statsmodels>=0.14", "scipy>=1.10", "zstandard>=0.21"]
 
 [project.scripts]
 evalpower = "evalpower.cli:main"

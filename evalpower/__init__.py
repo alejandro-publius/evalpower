@@ -35,6 +35,13 @@ from .control import (
     safety_interval,
 )
 from .control_report import render_control_json, render_control_markdown
+from .inspect_log import (
+    DEFAULT_CORRECT_VALUES,
+    InspectLogError,
+    read_inspect_log,
+    scorers_in_log,
+    summarize_inspect_log,
+)
 from .metrics import (
     DimensionMetrics,
     Interval,
@@ -61,9 +68,11 @@ __all__ = [
     "Analysis",
     "AuditBudget",
     "ControlAnalysis",
+    "DEFAULT_CORRECT_VALUES",
     "DeploymentSafety",
     "DimensionAnalysis",
     "DimensionMetrics",
+    "InspectLogError",
     "Interval",
     "ProtocolComparison",
     "SafetyEstimate",
@@ -84,6 +93,7 @@ __all__ = [
     "minimum_detectable_effect",
     "pass_rate",
     "pooled_metrics",
+    "read_inspect_log",
     "render_control_json",
     "render_control_markdown",
     "render_json",
@@ -93,7 +103,9 @@ __all__ = [
     "requirement_for",
     "safety_interval",
     "score_test_pvalues",
+    "scorers_in_log",
     "summarize_dimensions",
+    "summarize_inspect_log",
     "validate_results",
     "verdict_from_interval",
     "wilson_interval",

@@ -148,6 +148,51 @@ item_0000,roleplay_persona,1
 item_0001,roleplay_persona,0
 ```
 
+### Reading an Inspect AI log
+
+If your eval runs on [Inspect AI](https://inspect.aisi.org.uk/), skip the conversion entirely and
+point `evalpower` at the log:
+
+```bash
+evalpower logs/2026-09-14T10-22-03_my-task_abc123.eval
+evalpower run.eval --scorer max_suspicion --dimension-from metadata --metadata-key category
+```
+
+Each sample becomes a row, each scorer a dimension, and Inspect's `C` counts as a pass (add `P` with
+`--correct-values C,P`). A numeric scorer is refused rather than graded, because where the bar sits
+is a judgement about your eval: pass `--numeric-threshold` to say.
+
+**Epochs get an explicit answer, not a default.** A sample run over several epochs was scored more
+than once, and those repeats are not independent observations. There is no handling that is right in
+every case, so a multi-epoch log is refused until you say which you want:
+
+| `--epochs` | what it does | what it costs |
+| --- | --- | --- |
+| `first` | one run per sample | fewer items, all genuinely independent |
+| `rows` | every run as a row sharing one `item_id` | the honest shape; `analyze` does not take it yet, so it is for your own clustered analysis |
+| `separate` | each run as its own item | overstates precision, which is why you have to ask for it |
+
+**Nothing is dropped in silence.** A sample the reader cannot grade — no score from the chosen
+scorer, a multi-part score value, a missing metadata key, a later epoch — is counted and reported:
+
+```
+evalpower: run.eval: read 120 of 200 samples for scorer 'match'; dropped 80 (80 no such
+metadata key). The intervals below are computed from what was read, not from the whole log.
+```
+
+That matters more here than in most tools. Dropping samples shrinks the `n` every interval is
+computed from, and because the dropped rows are rarely a random subset it moves the rate too. A
+package whose whole output is a verdict on whether `n` is large enough must not shrink `n` quietly.
+The counts are also on `frame.attrs["inspect_log"]` for a caller reading the frame directly.
+
+Nothing here imports `inspect_ai`. An `.eval` file is a zip, and the reader opens it directly, so
+there is no version to keep in step. Recent Inspect versions compress with ZSTD, which Python's
+`zipfile` cannot read before 3.14; `pip install evalpower[inspect]` adds the one small package that
+can, and without it the error says so rather than surfacing a `NotImplementedError`. The JSON log
+format is deliberately not supported: no log in that format was available to test a reader against.
+
+### Any other harness
+
 `passed` is 0 or 1. JSON is accepted in the same shape, either as a bare list of records or under a `results` key. A file with a single dimension is valid and is the degenerate case.
 
 ```bash
