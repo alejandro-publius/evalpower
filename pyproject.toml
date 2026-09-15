@@ -55,6 +55,11 @@ testpaths = ["tests"]
 # means the defect it documents has been fixed and the marker should come off.
 # Without this, that signal is silent.
 xfail_strict = true
+# A warning that reaches the summary is one nobody reads. Turning them into
+# errors means a test that triggers one has to say so with pytest.warns, and a
+# NEW warning -- a deprecation from numpy or pandas, or one this package
+# raises where it did not before -- fails the build instead of scrolling past.
+filterwarnings = ["error"]
 
 [tool.ruff]
 # 120 covers every line already in the repo (the longest, in

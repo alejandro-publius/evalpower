@@ -380,7 +380,9 @@ def test_a_multi_part_score_value_drops_its_row(tmp_path: Path) -> None:
         _sample("e", "C"),
     ]
     path = _write_deflate_eval(tmp_path / "multipart.eval", summaries)
-    result = read_inspect_log(path)
+    # Dropping samples is never silent: the count and the reason are warned.
+    with pytest.warns(UserWarning, match=r"read 3 of 5 samples.*2 score is not a single gradable value"):
+        result = read_inspect_log(path)
 
     # 5 samples, 2 of them multi-part, so 5 - 2 = 3 rows survive.
     assert len(result) == 3

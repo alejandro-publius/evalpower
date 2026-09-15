@@ -106,6 +106,15 @@ All notable changes to this project are documented here. The format follows
   public name that does not reach `evalpower.__all__`, which is how these were
   found.
 
+- `filterwarnings = ["error"]` and `xfail_strict = true` in the pytest
+  configuration. A warning that only reaches the run summary is one nobody
+  reads; now a test that triggers one has to assert it with `pytest.warns`,
+  and a new warning fails the build instead of scrolling past. The three tests
+  that were leaking warnings now assert their content, which makes them
+  stronger: the two about contradicting scorers pin the message that says the
+  safety number depends on scorer order, and the third pins the drop count and
+  its reason.
+
 ### Verification
 
 - Every claim in `evalpower.control` was put through an adversarial simulation

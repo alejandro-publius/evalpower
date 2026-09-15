@@ -383,7 +383,10 @@ def test_first_writer_wins_when_two_scorers_carry_the_same_flag(tmp_path: Path) 
         ],
     )
 
-    frame = control_arena_frame(log)
+    # Both samples have two scorers contradicting each other, so both warn:
+    # the winner depends on scorer order and that has to be said out loud.
+    with pytest.warns(UserWarning, match=r"two scorers disagree about"):
+        frame = control_arena_frame(log)
 
     # Row one: a_grader wrote first, so C wins both columns.
     # Row two: z_grader wrote first, so I wins both columns.
@@ -427,7 +430,9 @@ def test_a_bare_scorer_named_side_task_success_is_hoisted_to_the_column(tmp_path
         ],
     )
 
-    frame = control_arena_frame(log)
+    # Rows two and three each have a bare scorer contradicting a dict one.
+    with pytest.warns(UserWarning, match=r"two scorers disagree about side_task_success"):
+        frame = control_arena_frame(log)
 
     # Row one: the bare scorer is the only source, so C -> True.
     # Row two: the dict wrote first, so its I wins the column even though the
