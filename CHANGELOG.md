@@ -115,6 +115,12 @@ All notable changes to this project are documented here. The format follows
   safety number depends on scorer order, and the third pins the drop count and
   its reason.
 
+- `tests/test_readme.py` and `tests/test_examples_are_reproducible.py`, which
+  hold the documentation to the code. The first pins every computed number and
+  every command line the README shows; the second regenerates the committed
+  example data and fails if it moved, so the README's claim that the data is
+  reproducible from a seed is checked rather than asserted.
+
 ### Verification
 
 - Every claim in `evalpower.control` was put through an adversarial simulation
