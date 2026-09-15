@@ -86,7 +86,63 @@ jobs:
       - name: Check
         run: python -m twine check dist/*
 
-      - name: Install the wheel and run the CLI
+      - name: Install the wheel and run both CLIs
         run: |
           pip install dist/*.whl
           evalpower --help
+          # A second console script is easy to declare and easy to break: the
+          # entry point can point at a module the wheel does not ship and
+          # nothing else in CI would notice.
+          evalpower-control --help
+
+      - name: The wheel must run on numpy and pandas alone
+        # Checked in a fresh environment, not this job's, which has build and
+        # twine in it. A stray top-level import of scipy, statsmodels or
+        # zstandard would pass the test job, which installs all three, and
+        # fail for a user following the README's install line.
+        run: |
+          python -m venv /tmp/bare
+          /tmp/bare/bin/pip install --quiet --upgrade pip
+          /tmp/bare/bin/pip install --quiet dist/*.whl
+          /tmp/bare/bin/python -c "import evalpower, evalpower.control, evalpower.inspect_log"
+          /tmp/bare/bin/evalpower --help > /dev/null
+          /tmp/bare/bin/evalpower-control --help > /dev/null
+          /tmp/bare/bin/pip list --format=freeze \
+            | grep -Ev '^(evalpower|numpy|pandas|pip|setuptools|wheel|python-dateutil|pytz|six|tzdata)=' \
+            > /tmp/extra.txt || true
+          if [ -s /tmp/extra.txt ]; then
+            echo "the wheel pulled in dependencies beyond numpy and pandas:"
+            cat /tmp/extra.txt
+            exit 1
+          fi
+
+      - name: The Inspect extra is optional, and its absence must be a clear error
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          from evalpower.inspect_log import InspectLogError, read_inspect_log
+
+          # A .eval whose member uses a compression this Python cannot read.
+          # Method 93 is ZSTD, which zipfile grew support for only in 3.14.
+          path = Path("zstd.eval")
+          with zipfile.ZipFile(path, "w") as archive:
+              archive.writestr("summaries.json", "[]")
+          raw = bytearray(path.read_bytes())
+          # Flip the compression method in both the local header and the
+          # central directory so zipfile refuses it the way Inspect's do.
+          for marker in (b"PK\x03\x04", b"PK\x01\x02"):
+              at = raw.find(marker)
+              offset = at + (8 if marker == b"PK\x03\x04" else 10)
+              raw[offset:offset + 2] = (93).to_bytes(2, "little")
+          path.write_bytes(bytes(raw))
+
+          try:
+              read_inspect_log(path)
+          except InspectLogError as error:
+              assert "zstandard" in str(error), error
+              print("clear error without the extra:", error)
+          else:
+              raise SystemExit("expected an InspectLogError naming zstandard")
+          PY
