@@ -5,10 +5,36 @@ same evidence across k estimates, each with its own sampling error, and it
 runs k simultaneous comparisons against the same threshold. This package sits
 on top of any eval harness, consumes its per item output, and reports what
 that output can and cannot support.
+
+:mod:`evalpower.control` applies the same question to AI control evaluations,
+where the load-bearing number is an audit budget: a threshold set at a
+percentile of a finite sample of benign monitor scores. That makes it an order
+statistic, and the rate it actually delivers is exactly Beta distributed
+whatever the monitor is. At the budgets control evaluations run at, the number
+of benign observations above the threshold is usually a single digit.
 """
 
 from __future__ import annotations
 
+from .control import (
+    AuditBudget,
+    ControlAnalysis,
+    DeploymentSafety,
+    ProtocolComparison,
+    SafetyEstimate,
+    ThresholdSensitivity,
+    ThresholdSensitivityRow,
+    analyze_control,
+    audit_budget_interval,
+    clopper_pearson,
+    control_to_dict,
+    deployment_safety,
+    from_control_arena_frame,
+    minimum_detectable_effect,
+    required_honest_n,
+    safety_interval,
+)
+from .control_report import render_control_json, render_control_markdown
 from .metrics import (
     DimensionMetrics,
     Interval,
@@ -33,21 +59,39 @@ __version__ = "0.1.0"
 
 __all__ = [
     "Analysis",
+    "AuditBudget",
+    "ControlAnalysis",
+    "DeploymentSafety",
     "DimensionAnalysis",
     "DimensionMetrics",
     "Interval",
+    "ProtocolComparison",
+    "SafetyEstimate",
+    "ThresholdSensitivity",
+    "ThresholdSensitivityRow",
     "SampleSizeRequirement",
     "Verdict",
     "analysis_to_dict",
     "analyze",
+    "analyze_control",
+    "audit_budget_interval",
     "benjamini_hochberg",
     "bootstrap_interval",
+    "clopper_pearson",
+    "control_to_dict",
+    "deployment_safety",
+    "from_control_arena_frame",
+    "minimum_detectable_effect",
     "pass_rate",
     "pooled_metrics",
+    "render_control_json",
+    "render_control_markdown",
     "render_json",
     "render_markdown",
+    "required_honest_n",
     "required_n",
     "requirement_for",
+    "safety_interval",
     "score_test_pvalues",
     "summarize_dimensions",
     "validate_results",

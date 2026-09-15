@@ -10,7 +10,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
 authors = [{ name = "evalpower contributors" }]
-keywords = ["evaluation", "statistics", "confidence-interval", "ai-safety", "governance"]
+keywords = ["evaluation", "statistics", "confidence-interval", "ai-safety", "governance", "ai-control"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -29,6 +29,7 @@ test = ["pytest>=7.0", "statsmodels>=0.14", "scipy>=1.10"]
 
 [project.scripts]
 evalpower = "evalpower.cli:main"
+evalpower-control = "evalpower.control_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/alejandro-publius/evalpower"
@@ -38,6 +39,10 @@ packages = ["evalpower"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A characterization xfail that starts passing is a signal, not a pass: it
+# means the defect it documents has been fixed and the marker should come off.
+# Without this, that signal is silent.
+xfail_strict = true
 
 [tool.ruff]
 # 120 covers every line already in the repo (the longest, in
