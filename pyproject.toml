@@ -44,6 +44,11 @@ Homepage = "https://github.com/alejandro-publius/evalpower"
 [tool.setuptools]
 packages = ["evalpower"]
 
+# The package is fully annotated, but without this marker a consumer's type
+# checker treats every import from it as Any and silently stops checking.
+[tool.setuptools.package-data]
+evalpower = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # A characterization xfail that starts passing is a signal, not a pass: it

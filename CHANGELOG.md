@@ -95,6 +95,17 @@ All notable changes to this project are documented here. The format follows
   Verified against 50 real Inspect logs spanning two format versions: 46 read,
   and the four refusals are the intended ones.
 
+- A `py.typed` marker, so the annotations throughout the package are visible
+  to a consumer's type checker instead of every import from it resolving to
+  `Any`.
+- Ten public names that a module exported but the package root never
+  re-exported: `normal_cdf`, `normal_ppf`, `interval_disagreement`,
+  `mean_interval_width`, `score_test_z`, `verdict_from_pvalues`,
+  `verdict_counts`, `count_changed_verdicts`, `default_fdr_q` and
+  `VerdictChange`. `tests/test_public_api.py` now fails when a module grows a
+  public name that does not reach `evalpower.__all__`, which is how these were
+  found.
+
 ### Verification
 
 - Every claim in `evalpower.control` was put through an adversarial simulation
