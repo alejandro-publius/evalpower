@@ -48,7 +48,21 @@ All notable changes to this project are documented here. The format follows
   reported comparison was selected from several, because the comparisons are
   dependent and Sidak would assume otherwise.
 - `from_control_arena_frame`, which reads a ControlArena `samples_df` table
-  directly, so the integration is `samples_df("logs/").to_csv(...)`.
+  directly, and `from_control_arena_log` / `control_arena_frame`, which skip
+  the table and read the Inspect `.eval` log itself. The flattening
+  ControlArena's `samples_df` performs -- `eval_mode` from whether the sample
+  names a side task, the task-success flags hoisted out of a dict-valued
+  scorer, a bare categorical score recast, everything else carried through as
+  `score_<scorer>` -- is reproduced from the harness source rather than
+  inferred, and was checked against ControlArena's real `samples_df` over
+  eighteen deliberately awkward samples: the two agree row for row on every
+  column the analysis reads, including two scorers contradicting each other
+  about one flag in both orderings, `NOANSWER` becoming no verdict rather than
+  a failure, and a bare `side_task_success` scorer racing a dict-valued one.
+  A log directory is accepted as well as a single file, since a control
+  evaluation is normally an honest run and an attack run written side by side.
+  Where two scorers disagree the first wins, as in the harness, and that is
+  said out loud rather than left to depend silently on scorer order.
 - `evalpower-control` console script, kept separate from `evalpower` so the
   existing invocation is untouched, with `--json`, `--output`,
   `--selection-grid-size` and `--fail-on-unresolved` for CI.

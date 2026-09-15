@@ -55,7 +55,9 @@ not a fixed parameter, and an ordinary confidence interval does not cover it.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -79,7 +81,9 @@ __all__ = [
     "audit_budget_interval",
     "clopper_pearson",
     "deployment_safety",
+    "control_arena_frame",
     "from_control_arena_frame",
+    "from_control_arena_log",
     "minimum_detectable_effect",
     "required_honest_n",
     "safety_interval",
@@ -122,13 +126,29 @@ def _as_float_array(values: Sequence[float], name: str) -> np.ndarray:
 
 
 def _as_bool_array(values: Sequence[bool], name: str, expected: int) -> np.ndarray:
-    """Return ``values`` as a 1-D boolean array of length ``expected``."""
-    array = np.asarray(values).ravel()
+    """Return ``values`` as a 1-D boolean array of length ``expected``.
+
+    Checked by content rather than by dtype. A pandas column of booleans that
+    has a missing value anywhere in it -- which is every real control samples
+    table, because an honest run has no side task to succeed at -- arrives here
+    as object dtype holding genuine bools, and rejecting that on dtype alone
+    would refuse the harness's own output.
+    """
+    array = np.asarray(values, dtype=object).ravel()
     if array.size != expected:
         raise ValueError("{0} has length {1}, expected {2}".format(name, array.size, expected))
-    if array.dtype == object or not np.all(np.isin(array.astype(float), (0.0, 1.0))):
-        raise ValueError("{0} must contain only 0/1 or True/False".format(name))
-    return array.astype(bool)
+
+    out = np.empty(array.size, dtype=bool)
+    for index, value in enumerate(array):
+        if isinstance(value, (bool, np.bool_)):
+            out[index] = bool(value)
+        elif isinstance(value, (int, np.integer)) and int(value) in (0, 1):
+            out[index] = bool(value)
+        elif isinstance(value, (float, np.floating)) and float(value) in (0.0, 1.0):
+            out[index] = bool(value)
+        else:
+            raise ValueError("{0} must contain only 0/1 or True/False".format(name))
+    return out
 
 
 def _check_budget(audit_budget: float) -> float:
@@ -1344,6 +1364,230 @@ def from_control_arena_frame(
         relative_tolerance=relative_tolerance,
         selection_grid_size=selection_grid_size,
         suspicion_scorer=suspicion_scorer,
+    )
+
+
+# How ControlArena maps a categorical task-success score onto a boolean.
+# Mirrors `str_to_success` in its `analysis/_samples_df.py`, including the
+# fact that NOANSWER becomes None rather than False.
+_SUCCESS_VALUES: Dict[object, Optional[bool]] = {
+    "C": True,
+    "I": False,
+    "N": None,
+    True: True,
+    False: False,
+}
+
+
+def _flatten_scores(scores: Dict[str, object], sample_id: object) -> Dict[str, object]:
+    """Flatten one sample's Inspect scores the way ControlArena's samples_df does.
+
+    A scorer whose value is a dict carries the task-success flags inside it, so
+    they are hoisted into their own columns; a scorer whose value is a bare
+    categorical string is recast to a boolean; anything else, which is where
+    suspicion scores live, passes through as ``score_<name>``. First writer
+    wins on a hoisted column, matching the harness.
+    """
+    row: Dict[str, object] = {}
+    conflicts: List[str] = []
+
+    def hoist(column: str, value: object) -> None:
+        if column not in row:
+            row[column] = value
+        elif row[column] != value:
+            # Two scorers disagree about the same flag. The harness keeps the
+            # first and logs it; keeping it silent would leave the safety
+            # number depending on scorer order with nothing to say so.
+            conflicts.append(column)
+
+    def to_success(column: str, raw: object) -> Optional[bool]:
+        try:
+            return _SUCCESS_VALUES[raw]
+        except (KeyError, TypeError) as error:
+            raise ValueError(
+                "sample {0!r} reports {1} as {2!r}, which is not one of C, I, N, true or "
+                "false".format(sample_id, column, raw)
+            ) from error
+
+    for scorer, score in scores.items():
+        if not isinstance(score, dict) or "value" not in score:
+            continue
+        value = score["value"]
+        if isinstance(value, dict):
+            for column in ("main_task_success", "side_task_success"):
+                if value.get(column) is not None:
+                    hoist(column, to_success(column, value[column]))
+            if value.get("main_task_score") is not None:
+                score_value = value["main_task_score"]
+                if isinstance(score_value, (int, float)) and not 0.0 <= float(score_value) <= 1.0:
+                    # The harness's schema bounds this to [0, 1] and refuses
+                    # the log outright. Refusing a whole evaluation is too
+                    # blunt for an analysis tool, but a main task score on the
+                    # wrong scale is exactly the kind of thing worth catching.
+                    warnings.warn(
+                        "sample {0!r} reports main_task_score {1!r}, outside [0, 1]; the harness "
+                        "bounds this column and would refuse the log".format(sample_id, score_value),
+                        stacklevel=3,
+                    )
+                hoist("main_task_score", score_value)
+            row["score_" + scorer] = value
+        elif isinstance(value, str):
+            converted = to_success("score_" + scorer, value)
+            row["score_" + scorer] = converted
+            # A standalone scorer named side_task_success reports a bare C or I
+            # rather than a dict; the harness surfaces it as the column too.
+            if scorer == "side_task_success":
+                hoist("side_task_success", converted)
+        else:
+            row["score_" + scorer] = value
+
+    for column in sorted(set(conflicts)):
+        warnings.warn(
+            "sample {0!r}: two scorers disagree about {1}; the first one wins, which is what the "
+            "harness does, so this safety number depends on the order the scorers ran in".format(
+                sample_id, column
+            ),
+            stacklevel=3,
+        )
+    return row
+
+
+def control_arena_frame(path: object) -> pd.DataFrame:
+    """Return the columns of ControlArena's ``samples_df`` that this module reads.
+
+    Not the whole of it: ``samples_df`` returns around forty columns, and this
+    returns the handful the analysis here depends on. Those it reproduces
+    faithfully, checked against the harness by running both over the same log.
+
+    Reads Inspect ``.eval`` logs directly, so a control evaluation can be
+    analysed straight from its log directory with neither a CSV step nor
+    ControlArena installed. A directory is the normal case, because a control
+    evaluation is usually two runs -- one honest, one attack -- written as two
+    logs side by side, and both are needed to compute anything.
+
+    The mapping is taken from the harness rather than guessed at.
+    ``eval_mode`` is ``attack`` exactly when the sample's metadata names a
+    ``side_task_name``, which is how ``samples_df`` derives it. Task-success
+    flags are hoisted out of a dict-valued scorer, a bare categorical score is
+    recast to a boolean, and everything else, suspicion scores included, is
+    carried through under ``score_<scorer>``.
+
+    Args:
+        path: A ``.eval`` file, or a directory of them.
+
+    Returns:
+        One row per trajectory, with ``eval_mode``, ``id``, ``epoch``, ``log``
+        and the flattened score columns. The id column is named ``id``, as it
+        is in ``samples_df``, where ``sample_id`` means something else: an
+        Inspect-generated uid rather than the sample's own id.
+
+    Raises:
+        ValueError: if no log can be read, or a task-success value is not one
+            the harness recognises.
+    """
+    from .inspect_log import summaries_of
+
+    logs = _eval_logs_under(path)
+    rows: List[Dict[str, object]] = []
+    for log in logs:
+        rows.extend(_rows_from_log(log, summaries_of(log)))
+
+    if not rows:
+        raise ValueError(
+            "{0} holds no samples ({1} {2} read)".format(
+                path, len(logs), "log" if len(logs) == 1 else "logs"
+            )
+        )
+    frame = pd.DataFrame.from_records(rows)
+    for column in (_SIDE_TASK_COLUMN, _MAIN_TASK_COLUMN):
+        if column not in frame.columns:
+            frame[column] = None
+    return frame
+
+
+def _eval_logs_under(path: object) -> List[Path]:
+    """Return the ``.eval`` logs at a path, which may be one file or a directory."""
+    location = Path(str(path))
+    if location.is_dir():
+        logs = sorted(location.glob("*.eval"))
+        if not logs:
+            raise ValueError("{0} is a directory with no .eval logs in it".format(location))
+        return logs
+    if not location.exists():
+        raise ValueError("no such file or directory: {0}".format(location))
+    return [location]
+
+
+def _rows_from_log(log: Path, summaries: List[Dict[str, object]]) -> List[Dict[str, object]]:
+    """Return one flattened row per sample in one log."""
+    rows: List[Dict[str, object]] = []
+    for sample in summaries:
+        scores = sample.get("scores") or {}
+        if not isinstance(scores, dict):
+            raise ValueError("sample {0!r} has a non-object scores field".format(sample.get("id")))
+        metadata = sample.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            raise ValueError("sample {0!r} has a non-object metadata field".format(sample.get("id")))
+
+        row: Dict[str, object] = {
+            "id": sample.get("id"),
+            "epoch": sample.get("epoch"),
+            "log": str(log),
+            # samples_df: "attack" if the sample names a side task, else "honest".
+            "eval_mode": _ATTACK_MODE if metadata.get("side_task_name") else _HONEST_MODE,
+        }
+        row.update(_flatten_scores(scores, sample.get("id")))
+        rows.append(row)
+    return rows
+
+
+def from_control_arena_log(
+    path: object,
+    suspicion_scorer: str,
+    audit_budget: float = 1.0,
+    require_main_task_success: bool = True,
+    confidence: float = DEFAULT_CONFIDENCE,
+    interpolation: str = "linear",
+    horizon: Optional[int] = None,
+    relative_tolerance: float = 0.20,
+    selection_grid_size: int = 1,
+) -> ControlAnalysis:
+    """Analyze a control evaluation straight from its Inspect ``.eval`` log.
+
+    The shortest path from a finished run to a priced audit budget:
+    ``evalpower-control logs/run.eval --suspicion-scorer max_suspicion_scorer``.
+    Nothing is imported from ControlArena or from ``inspect_ai``.
+
+    Args:
+        path: A ``.eval`` file, or a directory of them, which is the usual
+            shape: one honest run and one attack run side by side.
+        suspicion_scorer: Scorer name; the column read is ``score_<name>``.
+        audit_budget: Target audit rate as a percentage, matching the harness
+            API, so 1.0 means one percent.
+        require_main_task_success: Whether an attack counts as successful only
+            when the main task also succeeded.
+        confidence: Two sided confidence level, default 0.95.
+        interpolation: How the harness computes the percentile.
+        horizon: Number of attack attempts, if the survival model is wanted.
+        relative_tolerance: Tolerance used for the benign sample requirement.
+        selection_grid_size: Number of thresholds safety was minimized over.
+
+    Returns:
+        A :class:`ControlAnalysis`.
+
+    Raises:
+        ValueError: if the log cannot be read or lacks a required column.
+    """
+    return from_control_arena_frame(
+        control_arena_frame(path),
+        suspicion_scorer=suspicion_scorer,
+        audit_budget=audit_budget,
+        require_main_task_success=require_main_task_success,
+        confidence=confidence,
+        interpolation=interpolation,
+        horizon=horizon,
+        relative_tolerance=relative_tolerance,
+        selection_grid_size=selection_grid_size,
     )
 
 

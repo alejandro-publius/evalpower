@@ -294,9 +294,23 @@ which this package does not model.
 evalpower-control samples.csv --suspicion-scorer max_suspicion --audit-budget 1.0
 ```
 
-The input is the table a control harness already writes — `eval_mode`, `score_<scorer>`,
+Or point it straight at the logs:
+
+```bash
+evalpower-control logs/ --suspicion-scorer max_suspicion_scorer --audit-budget 1.0
+```
+
+A directory is the usual shape, because a control evaluation is normally two runs written as two
+logs side by side, one honest and one attack, and both are needed to compute anything. A single
+`.eval` file works too.
+
+The CSV form is the table a control harness already writes — `eval_mode`, `score_<scorer>`,
 `side_task_success`, `main_task_success` — which is the shape of ControlArena's `samples_df`, so
-`samples_df("logs/").to_csv("samples.csv")` is the whole integration.
+`samples_df("logs/").to_csv("samples.csv")` also works. The `.eval` form skips that step: it reads
+the Inspect log directly and reproduces the same flattening, so neither ControlArena nor `inspect_ai`
+needs to be installed. The rules were taken from the harness source rather than inferred, and checked
+by writing a control-shaped log, running ControlArena's real `samples_df` over it, and confirming the
+two agree row for row on `eval_mode`, both task-success flags and the suspicion score.
 
 1. **The realized audit rate, with its exact interval**, plus the systematic part: the expected
    realized rate is `m / (n + 1)`, which sits *above* the requested budget, because the k-th largest

@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 from pathlib import Path
 from typing import Optional, Sequence
 
 from .cli import load_results
-from .control import DEFAULT_AUDIT_BUDGET, from_control_arena_frame
+from .control import DEFAULT_AUDIT_BUDGET, from_control_arena_frame, from_control_arena_log
 from .control_report import render_control_json, render_control_markdown
 from .metrics import DEFAULT_CONFIDENCE
 
@@ -47,7 +48,10 @@ def build_control_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "samples",
         type=Path,
-        help="a control harness samples table (.csv, .json or .jsonl)",
+        help=(
+            "an Inspect .eval log, a directory of them (the usual shape: one honest run and one "
+            "attack run), or a control harness samples table (.csv, .json or .jsonl)"
+        ),
     )
     parser.add_argument(
         "--suspicion-scorer",
@@ -138,20 +142,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_control_parser()
     args = parser.parse_args(argv)
 
+    common = {
+        "suspicion_scorer": args.suspicion_scorer,
+        "audit_budget": args.audit_budget,
+        "require_main_task_success": args.require_main_task_success,
+        "confidence": args.confidence,
+        "interpolation": args.interpolation,
+        "horizon": args.horizon,
+        "relative_tolerance": args.relative_tolerance,
+        "selection_grid_size": args.selection_grid_size,
+    }
     try:
-        frame = load_results(args.samples)
-        analysis = from_control_arena_frame(
-            frame,
-            suspicion_scorer=args.suspicion_scorer,
-            audit_budget=args.audit_budget,
-            require_main_task_success=args.require_main_task_success,
-            confidence=args.confidence,
-            interpolation=args.interpolation,
-            horizon=args.horizon,
-            relative_tolerance=args.relative_tolerance,
-            selection_grid_size=args.selection_grid_size,
-        )
-    except (FileNotFoundError, ValueError, KeyError) as error:
+        # A reader warning changes what the report means -- two scorers
+        # disagreeing about a task flag makes the safety number depend on the
+        # order they ran in -- so it belongs on stderr as a plain sentence.
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            samples = Path(args.samples)
+            if samples.is_dir() or samples.suffix.lower() == ".eval":
+                # Straight from the log, or from the directory holding the
+                # honest and attack runs, which is how a control evaluation is
+                # normally written. The flattening ControlArena's samples_df
+                # does is reproduced here, so neither it nor inspect_ai is
+                # needed.
+                analysis = from_control_arena_log(args.samples, **common)
+            else:
+                analysis = from_control_arena_frame(load_results(args.samples), **common)
+        for warning in raised:
+            print("evalpower-control: {0}".format(warning.message), file=sys.stderr)
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as error:
+        # TypeError included because naming a scorer whose score is a dict --
+        # an easy mistake, since the task-success scorers are dict valued --
+        # otherwise surfaces as a traceback out of numpy rather than a line.
         print("evalpower-control: {0}".format(error), file=sys.stderr)
         return 1
 

@@ -44,6 +44,7 @@ __all__ = [
     "InspectLogError",
     "read_inspect_log",
     "scorers_in_log",
+    "summaries_of",
     "summarize_inspect_log",
 ]
 
@@ -169,6 +170,22 @@ def _summaries(path: Path) -> List[Dict[str, Any]]:
                 )
             )
     return summaries
+
+
+def summaries_of(path: Any) -> List[Dict[str, Any]]:
+    """Return the per-sample summary records from an Inspect ``.eval`` log.
+
+    Args:
+        path: Path to a ``.eval`` file.
+
+    Returns:
+        The records as Inspect wrote them, for a caller that needs more than
+        :func:`read_inspect_log` extracts.
+
+    Raises:
+        InspectLogError: if the log cannot be read.
+    """
+    return _summaries(Path(path))
 
 
 def scorers_in_log(path: Any) -> Tuple[str, ...]:
