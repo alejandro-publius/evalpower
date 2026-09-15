@@ -3,6 +3,74 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/format/).
 
+## [Unreleased]
+
+### Added
+
+- `evalpower.control`, which asks this package's question of an AI control
+  evaluation. A control evaluation's headline numbers are stated at an audit
+  budget, and that budget is implemented everywhere as a percentile of the
+  suspicion scores from a finite sample of benign runs. That makes it an order
+  statistic, so the rate it actually delivers is exactly Beta distributed for
+  any continuous score distribution, and its precision is governed by the
+  number of benign observations at or above the threshold rather than by the
+  size of the benign sample.
+- `audit_budget_interval`, returning the audit rate a percentile threshold
+  delivers on fresh benign traffic, with its interval, the systematic
+  overspend (`m / (n + 1)` sits above the requested budget), and, when the
+  scores are given, the lattice of attainable rates and the rate the threshold
+  actually delivered on the calibration sample. Where the scores are tied the
+  Beta interval is withheld rather than reported, because the law behind it is
+  an identity for continuous scores and fails anti-conservatively under ties:
+  measured coverage on a flat eleven-valued monitor is zero, not 0.95.
+- `required_honest_n`, the control analogue of `required_n`: the benign sample
+  that pins an audit budget to a relative tolerance.
+- `clopper_pearson`, the exact binomial interval, because control denominators
+  are small and the most common observation is zero undetected successful
+  attacks, where the rule of three is the honest statement.
+- `safety_interval`, giving the conditional Clopper-Pearson interval on the
+  decisive denominator, and alongside it a sensitivity table recomputing safety
+  at every threshold the score scale admits near the budget. The table is
+  arithmetic rather than inference, and on the shipped example it moves safety
+  further than the trajectory sample does. Also reports the decisive
+  denominator against the number of attack trajectories run, the share of the
+  numerator contributed by attacks that had already failed, and `undefined`
+  where a harness returns 1.0 for "nothing was caught and nothing succeeded".
+- `deployment_safety`, survival over a run of attack attempts by monotone
+  transformation of the exact interval, with the horizon denominated in attack
+  attempts rather than deployment episodes.
+- `minimum_detectable_effect`, taking counts rather than rates, and reporting a
+  Newcombe interval on the observed difference, the smallest difference a
+  sample this size could detect, and the per-arm sample a study designed to
+  detect the observed difference would use. Deliberately no "resolvable"
+  verdict: judging an observed difference against a floor computed from that
+  same difference is post-hoc power. Bonferroni corrects the level when the
+  reported comparison was selected from several, because the comparisons are
+  dependent and Sidak would assume otherwise.
+- `from_control_arena_frame`, which reads a ControlArena `samples_df` table
+  directly, so the integration is `samples_df("logs/").to_csv(...)`.
+- `evalpower-control` console script, kept separate from `evalpower` so the
+  existing invocation is untouched, with `--json`, `--output`,
+  `--selection-grid-size` and `--fail-on-unresolved` for CI.
+- `evalpower._betafn`: the regularized incomplete beta function and its
+  inverse, hand written in pure Python for the same reason `normal_cdf` and
+  `normal_ppf` are, so the package still depends on numpy and pandas alone.
+- `examples/control_eval.py`, with `--budgets` printing what a requested audit
+  budget actually delivers for benign calibration sample sizes that published
+  control evaluations report, each cited, and separately for two ControlArena
+  code defaults that are labelled as not being calibrations.
+
+### Verification
+
+- Every claim in `evalpower.control` was put through an adversarial simulation
+  pass before release. Two features did not survive it and were removed rather
+  than softened: a law-of-total-variance decomposition of safety into sampling
+  and threshold components, whose plug-in atom probabilities sat 25 to 38
+  percent from truth in total variation and whose interval covered between
+  0.46 and 0.97 rather than its nominal level; and a `resolvable` verdict on
+  protocol comparisons, which was post-hoc power and contradicted the interval
+  reported beside it. The module records where both were.
+
 ## [0.1.0] - 2026-09-07
 
 ### Added

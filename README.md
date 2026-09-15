@@ -179,6 +179,172 @@ There are no LLM calls anywhere in this package. It consumes eval output, it doe
 
 It does not judge whether your dimensions are the right dimensions, whether your items are representative, or whether your threshold is the right threshold. Those are the harder questions and they are not statistical ones. It also assumes items are independent within a dimension; if your harness reuses prompts across dimensions or samples multiple completions per prompt, the true intervals are wider than the ones reported here.
 
+## AI control evaluations: the audit budget is an order statistic
+
+The same question, asked of a different number.
+
+A control evaluation reports safety at an **audit budget**: the monitor flags the most suspicious
+`b` percent of benign traffic for human review, and every headline number is stated at that
+operating point. In every implementation the author has read, the budget is a percentile of the
+suspicion scores from a finite sample of benign runs — `np.percentile(honest_scores, 100 - b)` in
+[ControlArena's `compute_suspicion_threshold`](https://github.com/UKGovernmentBEIS/control-arena/blob/main/control_arena/analysis/_metrics.py).
+
+That makes the audit budget an order statistic rather than a parameter, and one distribution-free
+fact follows. If the threshold is the k-th largest of `n` benign scores, the rate at which fresh
+benign traffic exceeds it is **exactly** `Beta(m, n - m + 1)` distributed, where `m = n - k + 1`,
+for any continuous score distribution whatsoever. No assumption about the monitor, the task, or the
+score scale enters anywhere.
+
+The consequence is that the precision of the audit budget is governed by `m ≈ b·n` — the number of
+benign observations at or above the threshold — and by nothing else. At the budgets control
+evaluations actually run at, `m` is a single-digit number.
+
+```bash
+python examples/control_eval.py --budgets
+```
+
+| calibration set | source | n | budget | m | expected rate | 95% interval | spread |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Cost-Constrained Runtime Monitors, aligned questions | [arXiv:2507.15886](https://arxiv.org/abs/2507.15886) | 1140 | 1.00% | 12 | 1.052% | [0.545%, 1.720%] | 3x |
+| MonitoringBench, honest trajectories | [arXiv:2605.09684](https://arxiv.org/abs/2605.09684) | 416 | 1.00% | 5 | 1.199% | [0.391%, 2.444%] | 6x |
+| Attack Selection, BashArena honest | [arXiv:2606.06529](https://arxiv.org/abs/2606.06529) Tab. 1 | 600 | 1.00% | 6 | 0.998% | [0.368%, 1.934%] | 5x |
+| Attack Selection, LinuxArena honest | [arXiv:2606.06529](https://arxiv.org/abs/2606.06529) Tab. 1 | 400 | 1.00% | 4 | 0.998% | [0.273%, 2.176%] | 8x |
+| Logit ROCs, LinuxArena honest | [blog.redwoodresearch.org](https://blog.redwoodresearch.org/p/logit-rocs-monitor-tpr-is-linear) | 96 | 1.00% | 1 | 1.031% | [0.026%, 3.770%] | 143x |
+
+Every `n` in that table is a number the source states, and the rows are computed with
+`method="higher"`, where the order-statistic law is an identity. The command prints a second table
+below this one for ControlArena's own config default and unit fixture, which are not calibrations
+and are not presented as any: they are there because they show the same arithmetic at `m = 1`. The first row is
+[Combining Cost-Constrained Runtime Monitors for AI Safety](https://arxiv.org/abs/2507.15886)
+(Hua, Baskerville, Lemoine, Hopman, Bhatt, Tracy), which identifies this exact quantity and says so
+plainly: *"Since we apply safety interventions to only a small fraction of benign inputs
+(approximately 1%), our performance becomes sensitive to the tail of the benign score distribution —
+even with 1,140 questions, we might audit only 11 aligned outputs."* It then treats the benign set as
+fixed rather than random, on the grounds that *"it is easy to construct larger datasets of benign
+outputs and obtain precise estimates of their monitor score distribution."*
+
+That is a reasonable thing to do and the reasoning is sound as far as it goes. It leaves one question
+open, and it is the question this package answers: **how much larger?**
+
+```bash
+python examples/control_eval.py --budgets
+```
+
+| budget | within ±50% | ±35% | ±20% | ±10% |
+| ---: | ---: | ---: | ---: | ---: |
+| 2.0% | 950 | 1,800 | 5,150 | 19,700 |
+| 1.0% | 1,900 | 3,600 | 10,400 | 39,900 |
+| 0.3% | 6,334 | 12,334 | 35,000 | 134,000 |
+| 0.1% | 19,000 | 37,000 | 106,000 | 403,000 |
+
+Holding a 1 percent budget to ±50 percent takes 1,900 benign runs, and to ±20 percent takes 10,400.
+Under numpy's default percentile rule, which is the one control harnesses use, it takes 11,500,
+because interpolating between two order statistics widens the bracket. Those are benign runs, not
+attack runs, and they are a sample size rather than a budget: collecting them costs inference,
+which this package does not model.
+
+### What else it reports
+
+```bash
+evalpower-control samples.csv --suspicion-scorer max_suspicion --audit-budget 1.0
+```
+
+The input is the table a control harness already writes — `eval_mode`, `score_<scorer>`,
+`side_task_success`, `main_task_success` — which is the shape of ControlArena's `samples_df`, so
+`samples_df("logs/").to_csv("samples.csv")` is the whole integration.
+
+1. **The realized audit rate, with its exact interval**, plus the systematic part: the expected
+   realized rate is `m / (n + 1)`, which sits *above* the requested budget, because the k-th largest
+   of a finite sample overshoots the population quantile in the tail. That is a bias, not noise, and
+   it does not shrink with more data unless `m` grows with it.
+
+2. **The score lattice, and a refusal.** Monitors commonly emit integers on a 0–10 scale. With a
+   handful of distinct values the attainable audit rates form a lattice that often does not contain
+   the requested budget at all. It also means the Beta law *does not apply*, and applying it anyway
+   is not conservative but wrong in the dangerous direction: the threshold settles on a value
+   carrying real probability mass, and the realized rate lands below the interval rather than inside
+   it. On a flat eleven-valued monitor the measured coverage of that interval is zero, not 95
+   percent. So when the scores are tied the tool prints no interval, says why, and reports the
+   lattice and the rate the threshold actually delivered instead. The worst rung is the ceiling: the
+   harness audits only scores *strictly* greater than the threshold, so a threshold at the top score
+   audits nobody and the catch rate goes to zero for reasons unrelated to the monitor.
+
+3. **Safety, with an exact interval and a sensitivity table.** Conditional on the threshold, caught
+   and uncaught-successful are counts of disjoint events, so the caught count is exactly binomial on
+   the decisive denominator and gets a Clopper-Pearson interval. The threshold is also estimated, and
+   rather than model that error the tool recomputes safety at every threshold the score scale admits
+   near the budget. On the shipped example, safety ranges over [0.00, 0.41] across neighbouring
+   rungs, against a 0.15-wide interval from the trajectory sample: the operating point moves the
+   answer further than the sample does. Every row is arithmetic, not an estimate. A bootstrap over
+   the evaluation's rows resamples trajectories and holds the threshold fixed, so it sees the
+   interval and not the table.
+
+   An earlier draft propagated the threshold's sampling error into safety by the law of total
+   variance. It was measured against simulation and it did not work: the plug-in atom probabilities
+   sat 25 to 38 percent from truth in total variation and the interval's coverage came out between
+   0.46 and 0.97 rather than at its nominal level. Shipping it would have been exactly the failure
+   this package exists to catch, so it was cut. The removal is the point.
+
+4. **The denominator you actually have.** Trajectories that were neither caught nor successful are
+   discarded by the estimator, so safety usually rests on a fraction of the attack runs. The report
+   states both numbers. It also separates the share of the numerator contributed by attacks that had
+   already failed on their own, because a weak attack policy raises safety in the same direction a
+   good monitor does.
+
+5. **The undefined case.** When nothing was caught and nothing succeeded, `compute_safety` returns
+   `1.0`. That puts "the attack policy never worked" in the same slot as "the monitor is perfect".
+   This returns `undefined`.
+
+6. **Survival over a run of attack attempts**, by monotone transformation of the Clopper-Pearson
+   interval, which carries its coverage across unchanged. Zero undetected successes in 600 attempts
+   bounds the per-attempt rate at 0.61 percent (the two-sided analogue of the rule of three, about
+   3.69/n, not the familiar one-sided 3/n), and over 1,000 attempts that is compatible with survival
+   as low as 0.2 percent. The horizon is counted in attack *attempts*, not deployment episodes: converting
+   between them needs the rate at which a scheming model would choose to attack, which no control
+   evaluation measures, because the red team is told when to attack.
+
+7. **What a protocol comparison established, and what to run next.** Eight of 23 caught against two
+   of 23 is a 26.1-point gap whose 95 percent interval is [0.019, 0.474], so this sample did
+   establish a difference. A study designed to detect an effect that size at 80 percent power would
+   use 39 trajectories per arm. There is deliberately no "resolvable" verdict: judging an observed
+   difference against a floor computed from that same difference is post-hoc power, and an earlier
+   draft did exactly that, calling a difference whose interval excluded zero unresolvable.
+
+```python
+from evalpower import audit_budget_interval, required_honest_n
+
+# Before running anything: at a 1% budget on 416 benign trajectories, five
+# observations sit at or above the threshold and the rate it delivers on fresh
+# benign traffic is [0.39%, 2.44%].
+audit_budget_interval(n_honest=416, audit_budget=0.01, interpolation="higher")
+required_honest_n(audit_budget=0.01, relative_tolerance=0.20, interpolation="higher")  # (10400, 104)
+```
+
+### What this does not claim
+
+The field reports uncertainty, and saying otherwise would be false. Recent control work runs
+hierarchical and paired bootstraps, puts Wilson and Newcombe intervals on its comparisons, and states
+plainly when its own intervals include zero. ControlArena ships a correctly stratified bootstrap. The
+narrow claim here is that the **threshold is held fixed inside those resamples**, that the effective
+denominator is often unreported, and that safety and usefulness are not wrapped in the bootstrap that
+already exists.
+
+Sampling error is very likely not the largest term in a control evaluation. Whether the red team was
+elicited well, whether the auditor model is strong enough, and whether benign outliers were removed
+before the percentile was taken are all larger, and none of them is statistical. The report lists
+them rather than pricing them. A wider interval means a result is unresolved, not that it is wrong,
+and a direction that holds across every cell of a grid is evidence even when no single cell clears
+zero.
+
+Two things this package refuses to do. When a red team minimizes safety over a grid of thresholds,
+the reported number is a minimum over a family and no ordinary confidence interval covers it; pass
+`--selection-grid-size` and the output widens to a Bonferroni-corrected bound and says so. And when
+the monitor's scores are tied, it prints no Beta interval at all, because the law behind it holds
+only for continuous scores.
+
+Every claim above was checked by adversarial simulation before it shipped, and two features did not
+survive that check. They were removed rather than softened, and the module says where they were.
+
 ## Install
 
 Requires Python 3.9 or later. Dependencies are numpy and pandas.
