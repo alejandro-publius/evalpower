@@ -1,8 +1,8 @@
-"""How much data an indeterminate dimension would need to resolve.
+"""Project sample size while holding the observed pass rate fixed.
 
-This is the number a governance team wants before running the eval, not after.
-It is closed form, because the Wilson interval is the inversion of the score
-test: the interval separates from the threshold exactly when
+A fresh sample has a random pass count. Use :func:`evalpower.wilson_power`
+to plan for that uncertainty. The fixed-rate projection has a closed form
+because the Wilson interval inverts the score test:
 
     |p - threshold| / sqrt(threshold * (1 - threshold) / n) >= z
 
@@ -32,6 +32,10 @@ def required_n(
     confidence: float = DEFAULT_CONFIDENCE,
 ) -> Optional[int]:
     """Return the smallest ``n`` that resolves a dimension at the observed rate.
+
+    This projection treats the rate as fixed even if ``n * observed_rate``
+    is fractional. For the probability of a verdict on a fresh sample at
+    an assumed true rate, use :func:`evalpower.wilson_power`.
 
     Args:
         observed_rate: The pass rate to hold fixed while scaling the sample.
