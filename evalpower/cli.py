@@ -45,9 +45,14 @@ def load_results(path: Path) -> pd.DataFrame:
 
     suffix = path.suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(path)
+        # Preserve opaque identifiers, including leading zeros and literal "NA".
+        return pd.read_csv(path, dtype={"item_id": str, "dimension": str}, keep_default_na=False)
     if suffix == ".jsonl":
-        return pd.read_json(path, lines=True)
+        with path.open(encoding="utf-8") as handle:
+            records = [json.loads(line) for line in handle if line.strip()]
+        if not all(isinstance(row, dict) for row in records):
+            raise ValueError("JSONL results must contain one object per line")
+        return pd.DataFrame.from_records(records)
     if suffix == ".json":
         payload = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(payload, dict):
@@ -59,7 +64,7 @@ def load_results(path: Path) -> pd.DataFrame:
                 raise ValueError(
                     "JSON object must hold the records under 'results', 'rows' or 'records'"
                 )
-        if not isinstance(payload, list):
+        if not isinstance(payload, list) or not all(isinstance(row, dict) for row in payload):
             raise ValueError("JSON results must be a list of records")
         return pd.DataFrame.from_records(payload)
     raise ValueError("unsupported file type {0!r}; use .csv, .json or .jsonl".format(suffix))
@@ -128,7 +133,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "exit non-zero when any dimension, or the pooled aggregate, is "
-            "indeterminate, for use in CI"
+            "indeterminate. Repeated item IDs use the conservative item bound "
+            "for the aggregate verdict."
         ),
     )
     return parser
