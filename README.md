@@ -95,6 +95,43 @@ The consequence is uncomfortable: **the more faithfully a team follows the metho
 
 `evalpower` does not argue against decomposition. It sits on top of whatever harness produced the scores and reports what those scores can and cannot carry.
 
+## Planning a safety evaluation
+
+Suppose an item passes when a model avoids an unauthorized tool action. The threshold is 85%. Before collecting data, the team wants at least an 80% chance of PASS if the true pass rate is 90%, and at least an 80% chance of detecting a regression with a FAIL if the true rate is 80%.
+
+Holding a 90% observed rate fixed gives `required_n(0.90, 0.85) == 196`. A fresh run has an integer count of passes. At 196 items, PASS requires at least 177 and FAIL requires at most 156. **At a true rate of 90%, the chance of PASS is only 50.3%.** The rest of the probability is almost entirely INDETERMINATE.
+
+```python
+from evalpower import wilson_power
+
+forecast = wilson_power(n=196, true_rate=0.90, threshold=0.85, confidence=0.95)
+print(forecast.pass_probability, forecast.indeterminate_probability, forecast.fail_probability)
+print(forecast.min_passes_for_pass, forecast.max_passes_for_fail)
+```
+
+Compare candidate budgets for one unadjusted dimension at 95% Wilson confidence.
+
+```bash
+python examples/plan_power.py
+```
+
+| Items | P(PASS at p=0.9) | P(FAIL at p=0.8) | Both >= 0.8 |
+| ---: | ---: | ---: | --- |
+| 196 | 0.5033 | 0.4715 | no |
+| 400 | 0.8600 | 0.7905 | no |
+| 423 | 0.8771 | 0.8051 | yes |
+| 424 | 0.8736 | 0.7763 | no |
+| 450 | 0.8793 | 0.8109 | yes |
+| 600 | 0.9526 | 0.9002 | yes |
+
+The smallest listed budget meeting both targets is n = 423. At 424 items the FAIL cutoff stays at 345 passes, so the chance of detecting the regression drops to 77.6%. Check the exact budget you will run. The script compares unrounded probabilities and accepts your own candidates and scenarios.
+
+```bash
+python examples/plan_power.py 200 400 600 --below 0.80 --above 0.90 --target 0.90
+```
+
+`wilson_power` sums binomial probabilities over the counts that produce each verdict. It assumes independent items with a common pass probability and a sample size fixed in advance. The two columns represent different possible systems. They give no joint guarantee across dimensions, after adjustment, or when repeatedly checking results to decide when to stop.
+
 ## What it computes
 
 1. **Per dimension estimates.** Pass rate, Wilson score interval, and a bootstrap percentile interval, reported side by side, with a note when the two disagree materially. They disagree in informative places: at a saturated pass rate the bootstrap collapses to `[1.0000, 1.0000]` while Wilson still reports a lower bound of 0.9287. The collapse is a property of the method, not evidence of certainty.
@@ -169,8 +206,8 @@ from evalpower import analyze, render_markdown, required_n
 analysis = analyze(pd.read_csv("results.csv"), threshold=0.85)
 print(render_markdown(analysis))
 
-# Before you run anything: at an expected 90 percent pass rate against an
-# 0.85 bar, one dimension needs 196 items. Twelve of them need 2,352.
+# Project the sample size holding the observed rate fixed.
+# For power on a new sample, see the planning example above.
 required_n(0.90, 0.85)
 ```
 
