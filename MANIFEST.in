@@ -1,0 +1,2 @@
+# Keep the worked examples and test fixtures available in the source distribution.
+include examples/*.py examples/*.csv
