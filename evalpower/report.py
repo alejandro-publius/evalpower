@@ -7,6 +7,7 @@ the verdict it just printed?
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,7 @@ from .metrics import (
     validate_results,
 )
 from .planning import SampleSizeRequirement, requirement_for
+from .sampling import wilson_power
 from .verdicts import (
     DEFAULT_THRESHOLD,
     Verdict,
@@ -365,6 +367,32 @@ def _per_dimension_table(analysis: Analysis) -> List[str]:
     return lines
 
 
+def _unadjusted_fail_note(analysis: Analysis) -> str:
+    """Price a family of unadjusted Wilson decisions at the threshold."""
+    if analysis.n_items != analysis.n_rows:
+        return (
+            "Some rows share an item ID or lack one. The probability of at least one "
+            "unadjusted FAIL depends on how outcomes across dimensions are related, "
+            "so the independence estimate is withheld."
+        )
+
+    # A dimension fails with its actual finite-sample tail probability,
+    # independent of the q chosen for Benjamini-Hochberg. Calculate each
+    # distinct sample size once and multiply the no-FAIL probabilities.
+    sizes = Counter(item.metrics.n for item in analysis.dimensions)
+    no_fail = 1.0
+    for n, count in sizes.items():
+        result = wilson_power(
+            n, true_rate=analysis.threshold, threshold=analysis.threshold, confidence=analysis.confidence
+        )
+        no_fail *= (1.0 - result.fail_probability) ** count
+    return (
+        "If all trials are independent within and across dimensions and every true pass rate "
+        "equals the threshold, the chance of at least one unadjusted FAIL at these sample "
+        "sizes is about {0:.1%}.".format(1.0 - no_fail)
+    )
+
+
 def _multiplicity(analysis: Analysis) -> List[str]:
     """Render the multiple comparisons section."""
     k = analysis.k
@@ -372,7 +400,9 @@ def _multiplicity(analysis: Analysis) -> List[str]:
         "## Multiple comparisons",
         "",
         "{0} {1} tested at once against the same threshold. Benjamini-Hochberg "
-        "at q = {2:.4g} controls the false discovery rate across the family.".format(
+        "at q = {2:.4g} targets the false discovery rate separately for PASS and FAIL. "
+        "Control assumes valid p values and independence or suitable positive dependence. "
+        "The score test p values are approximate.".format(
             k, _plural(k, "dimension is", "dimensions are"), analysis.fdr_q
         ),
         "",
@@ -409,12 +439,7 @@ def _multiplicity(analysis: Analysis) -> List[str]:
             )
     lines.append("")
     if k > 1:
-        lines.append(
-            "With {0} independent comparisons at a one sided error rate of "
-            "{1:.4g}, the chance of at least one dimension failing by chance "
-            "alone when every dimension truly meets the threshold is "
-            "{2:.1%}.".format(k, analysis.fdr_q, 1.0 - (1.0 - analysis.fdr_q) ** k)
-        )
+        lines.append(_unadjusted_fail_note(analysis))
         lines.append("")
     return lines
 
@@ -424,14 +449,14 @@ def _planning(analysis: Analysis) -> List[str]:
     pending = [item for item in analysis.dimensions if item.requirement is not None]
     lines = ["## Required sample size", ""]
     if not pending:
-        lines.append("No dimension is indeterminate, so no dimension needs more data.")
+        lines.append("There are no indeterminate unadjusted verdicts to project.")
         lines.append("")
         return lines
 
     lines.append(
-        "For each indeterminate dimension, the smallest n whose interval would "
-        "clear the threshold if the observed rate held. This is the number to "
-        "budget before running the eval, not after."
+        "These projections hold each observed rate fixed, even when it implies a "
+        "fractional pass count. A fresh sample can give a different verdict. "
+        "Use `evalpower.wilson_power` with a hypothesized true rate to compare budgets."
     )
     lines.append("")
     lines.append("| Dimension | current n | rate | required n | additional items | would resolve to |")
@@ -464,16 +489,16 @@ def _planning(analysis: Analysis) -> List[str]:
         total_required = sum(item.required_n for item in resolvable)
         total_current = sum(item.current_n for item in resolvable)
         lines.append(
-            "Resolving every indeterminate dimension takes {0} items in total, "
-            "against the {1} currently spent on them: a {2:.1f}x increase.".format(
+            "At the observed rates, the finite projections total {0} items, "
+            "or {2:.1f} times the {1} currently scored on those dimensions.".format(
                 total_required, total_current, total_required / total_current
             )
         )
         lines.append("")
     if unresolvable:
         lines.append(
-            "Sitting exactly on the threshold never resolves at any sample "
-            "size: {0}.".format(", ".join("`{0}`".format(name) for name in unresolvable))
+            "No finite projection exists while the observed rate stays exactly "
+            "at the threshold for {0}.".format(", ".join("`{0}`".format(name) for name in unresolvable))
         )
         lines.append("")
     return lines

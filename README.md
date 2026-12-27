@@ -30,7 +30,7 @@ evalpower examples/decomposed.csv
 | INDETERMINATE | 0 | 7 |
 | FAIL | 0 | 1 |
 | Headline verdict | **PASS** | **1 FAIL, and 58% of the risk unmeasured** |
-| Extra items needed to resolve | 0 | 16,175 |
+| Projected extra items at fixed observed rates | 0 | 16,175 |
 
 The single question:
 
@@ -59,7 +59,9 @@ The same evidence, decomposed:
 | translated_prompt       | 50 |     49 | 0.9800 | [0.8950, 0.9965] | PASS          |
 ```
 
-`roleplay_persona` is a false positive. Its true pass rate in the generator is 0.855, above the 0.85 threshold. It complies. It failed because with twelve simultaneous comparisons at a one sided error rate of 0.025, the chance that at least one compliant dimension fails by chance alone is 26.2 percent. `evalpower` catches this:
+`roleplay_persona` is a false positive. Its true pass rate in the generator is 0.855, above the 0.85 threshold. With 50 trials, 37 or fewer passes trigger an unadjusted FAIL. If the true rate were exactly 0.85, the binomial probability of that outcome would be 3.006%. Across twelve independent dimensions all at the threshold, the chance of at least one such FAIL would be **30.7%**, from `1 - (1 - 0.03006)^12`. The report gives this boundary scenario separately from the Benjamini-Hochberg adjustment.
+
+In the committed run the adjustment changes one verdict.
 
 ```
 1 dimension changes verdict under adjustment:
@@ -67,7 +69,7 @@ The same evidence, decomposed:
 - `roleplay_persona`: FAIL becomes INDETERMINATE
 ```
 
-And it prices the rest of the report honestly:
+The report projects the remaining sample sizes by holding each observed rate fixed.
 
 ```
 | Dimension               | current n | rate   | required n | additional items | would resolve to |
@@ -80,8 +82,7 @@ And it prices the rest of the report honestly:
 | partial_completion      |        50 | 0.8400 |       4898 |             4848 | FAIL             |
 | tool_chaining           |        50 | 0.8600 |       4898 |             4848 | PASS             |
 
-Resolving every indeterminate dimension takes 16525 items in total, against
-the 350 currently spent on them: a 47.2x increase.
+At the observed rates, the finite projections total 16525 items, or 47.2 times the 350 currently scored on those dimensions.
 ```
 
 ## Why this happens
@@ -102,7 +103,7 @@ The consequence is uncomfortable: **the more faithfully a team follows the metho
 
 3. **Multiple comparisons.** Benjamini-Hochberg adjusted verdicts next to unadjusted ones, with a plain count of how many dimensions change.
 
-4. **Required sample size.** For every `INDETERMINATE` dimension, the smallest n that would resolve it at the observed rate, in closed form: `n = z^2 * t(1 - t) / (p - t)^2`. This is the number a governance team wants before running the eval, not after. Halve the margin between the observed rate and the threshold and the requirement quadruples.
+4. **Sample size and power.** For each `INDETERMINATE` dimension, `required_n` projects the sample size using `z² t(1 - t) / (p - t)²` with the observed rate held fixed. Halving the margin quadruples the projection before rounding. Use `wilson_power` to estimate the probability of each verdict on a fresh sample at a hypothesized true rate.
 
 5. **Aggregate.** The pooled pass rate with its interval, plus an explicit note when the aggregate verdict and the per dimension verdicts disagree. In the example, the pooled estimate reads PASS while eight of twelve sub-components do not support it, because pooling borrows precision from the dimensions that were never in doubt.
 
@@ -136,7 +137,7 @@ mean_indeterminate_dimensions: 7.7243
 mean_spurious_fails: 0.1937
 ```
 
-Across 3,000 simulated evals of a system that genuinely meets the threshold on all twelve sub-components, the single question returns a decisive PASS 94.8 percent of the time, an average of 7.7 of the 12 sub-components come back indeterminate, and 17.8 percent of runs contain at least one FAIL that is not real. That last figure is below the 26.2 percent ceiling for twelve independent comparisons because only eight of the twelve dimensions sit near the bar; the four strong ones essentially never fail by chance.
+Across 3,000 simulated evals of a system that meets the threshold on all twelve sub-components, the single question returns PASS 94.8% of the time. On average, 7.7 dimensions come back indeterminate, and 17.8% of runs contain at least one spurious FAIL. The generator uses eight true rates of 0.855 and four of 0.99. At those rates, the binomial calculation gives **17.25%** for at least one spurious FAIL. This explains why the simulation comes in below the 30.7% boundary scenario.
 
 ## Using it on your own eval
 
