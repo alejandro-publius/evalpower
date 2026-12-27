@@ -64,7 +64,22 @@ the verdict changes from `FAIL` to `INDETERMINATE`.
 
 </details>
 
-## How often does this happen?
+## What if the same response gets four scores?
+
+In a [second example](examples/repeated-items.md), 28 of 30 responses pass all
+four categories. Counting the 112 passes as 112 independent successes gives a
+95% Wilson lower limit of 87.39%. A conservative bound that allows all four
+scores on one response to move together gives **68.54%**. At an 85% threshold,
+the pooled result changes from `PASS` to `INDETERMINATE`.
+
+When an item ID appears across categories, the pooled verdict and
+`--fail-on-indeterminate` use a two-sided Hoeffding bound over independent items.
+The estimate still weights every scored row equally. The wider interval reflects
+both grouping and the choice of bound. With one score per item the pooled
+verdict uses Wilson. JSON callers can read `aggregate_method` and
+`aggregate_interval` to see which interval drove the decision.
+
+## How often does splitting categories produce a false failure?
 
 The example uses seed 12, selected to show a false alarm. To check how common
 that outcome is, run the simulation across 3,000 seeds.
@@ -90,7 +105,7 @@ Running `python examples/generate.py` regenerates the two example CSV files.
 
 ## Using it on your own eval
 
-Supply one row per item and dimension.
+Supply one row per item and dimension. Use the same ID for each score on the same response. Blank IDs and duplicate item–dimension pairs are rejected.
 
 ```csv
 item_id,dimension,passed
@@ -115,7 +130,8 @@ The Python API exposes the same analysis.
 import pandas as pd
 from evalpower import analyze, render_markdown, required_n
 
-analysis = analyze(pd.read_csv("results.csv"), threshold=0.85)
+rows = pd.read_csv("results.csv", dtype={"item_id": str, "dimension": str}, keep_default_na=False)
+analysis = analyze(rows, threshold=0.85)
 print(render_markdown(analysis))
 
 # Before you run anything: at an expected 90 percent pass rate against an
@@ -125,7 +141,7 @@ required_n(0.90, 0.85)
 
 ## Limits
 
-The analysis assumes independent observations. Repeated prompts or correlated samples can make intervals too narrow. The tool cannot establish whether the items represent the underlying risk or whether the chosen threshold is appropriate.
+The pooled bound assumes independent items and a scoring plan fixed before observing outcomes. Correlations across IDs, missing scores that depend on performance, or dependence between the categories used for multiple testing require separate analysis. The tool cannot establish whether the items represent the underlying risk or whether the chosen threshold is appropriate.
 
 ## Tests
 
