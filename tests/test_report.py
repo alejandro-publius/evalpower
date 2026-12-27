@@ -73,6 +73,43 @@ def test_render_markdown_has_every_section() -> None:
     ):
         assert heading in report
     assert report.endswith("\n")
+    assert "hold each observed rate fixed" in report
+    assert "evalpower.wilson_power" in report
+    assert "at least one unadjusted FAIL" not in report
+
+
+@pytest.mark.parametrize("q", [0.005, 0.2])
+def test_family_fail_probability_uses_actual_counts_and_confidence(q: float) -> None:
+    rows = [("a{0}".format(i), "a", 1) for i in range(4)]
+    rows += [("b{0}".format(i), "b", 0) for i in range(5)]
+    # At 95%, only zero passes fail in each dimension. At 80%, one
+    # pass out of five also fails. The independent family probabilities
+    # are 1 - (15/16)(31/32) and 1 - (15/16)(26/32), regardless of BH q.
+    for confidence, expected in [(0.95, "9.2%"), (0.8, "23.8%")]:
+        result = analyze(_frame(rows), threshold=0.5, confidence=confidence, fdr_q=q, resamples=100)
+        report = render_markdown(result)
+        assert "independent within and across dimensions" in report
+        assert "at least one unadjusted FAIL at these sample sizes is about " + expected in report
+
+
+def test_example_family_fail_probability_is_a_boundary_scenario() -> None:
+    # At p = 0.85, P(K <= 37 | n = 50) = 0.0300605282. The probability
+    # of at least one such result in 12 independent trials of the eval
+    # is 1 - (1 - 0.0300605282)^12 = 0.306677.
+    result = analyze(load_results(EXAMPLES / "decomposed.csv"), resamples=100)
+    report = render_markdown(result)
+    assert "every true pass rate equals the threshold" in report
+    assert "about 30.7%" in report
+    assert "26.2%" not in report
+    assert "The mean is 3.2 times the pooled width." in report
+    assert "every answer" not in report
+
+
+def test_shared_items_withhold_the_independent_family_estimate() -> None:
+    rows = [("item{0}".format(i), dimension, 1) for i in range(4) for dimension in ("a", "b")]
+    report = render_markdown(analyze(_frame(rows), threshold=0.5, resamples=100))
+    assert "independence estimate is withheld" in report
+    assert "at these sample sizes is about" not in report
 
 
 def test_load_results_round_trips_csv_and_json(tmp_path: Path) -> None:

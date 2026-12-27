@@ -1,8 +1,8 @@
-"""How much data an indeterminate dimension would need to resolve.
+"""Project sample size while holding the observed pass rate fixed.
 
-This is the number a governance team wants before running the eval, not after.
-It is closed form, because the Wilson interval is the inversion of the score
-test: the interval separates from the threshold exactly when
+A fresh sample has a random pass count. Use :func:`evalpower.wilson_power`
+to plan for that uncertainty. The fixed-rate projection has a closed form
+because the Wilson interval inverts the score test:
 
     |p - threshold| / sqrt(threshold * (1 - threshold) / n) >= z
 
@@ -10,17 +10,18 @@ Solving for n gives
 
     n >= z^2 * threshold * (1 - threshold) / (p - threshold)^2
 
-so the required sample size grows with the square of how close the observed
-rate sits to the bar. Halve the margin and you quadruple the data you need.
+The inequality is strict on the FAIL side. Use the closed form to locate
+the crossing, then check the same floating-point bounds as the report.
 """
 
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 from typing import Optional
 
-from .metrics import DEFAULT_CONFIDENCE, z_for_confidence
+from .metrics import DEFAULT_CONFIDENCE, _wilson_at_rate, z_for_confidence
 from .verdicts import DEFAULT_THRESHOLD, Verdict
 
 __all__ = ["SampleSizeRequirement", "required_n", "requirement_for"]
@@ -33,6 +34,10 @@ def required_n(
 ) -> Optional[int]:
     """Return the smallest ``n`` that resolves a dimension at the observed rate.
 
+    This projection treats the rate as fixed even if ``n * observed_rate``
+    is fractional. For the probability of a verdict on a fresh sample at
+    an assumed true rate, use :func:`evalpower.wilson_power`.
+
     Args:
         observed_rate: The pass rate to hold fixed while scaling the sample.
         threshold: The bar the eval is being held to.
@@ -44,8 +49,9 @@ def required_n(
         the threshold and therefore never resolves at any sample size.
 
     Raises:
-        ValueError: if ``observed_rate`` is outside [0, 1] or ``threshold`` is
-            not strictly between 0 and 1.
+        ValueError: if ``observed_rate`` is outside [0, 1], ``threshold`` or
+            ``confidence`` is not strictly between 0 and 1, or the projection
+            exceeds the floating-point range of the interval calculation.
     """
     observed_rate = float(observed_rate)
     threshold = float(threshold)
@@ -54,20 +60,34 @@ def required_n(
     if not 0.0 < threshold < 1.0:
         raise ValueError("threshold must be strictly between 0 and 1, got {0!r}".format(threshold))
 
+    z = z_for_confidence(confidence)
     margin = observed_rate - threshold
     if margin == 0.0:
         return None
 
-    z = z_for_confidence(confidence)
-    exact = (z * z) * threshold * (1.0 - threshold) / (margin * margin)
-    smallest = max(1, math.ceil(exact))
+    def resolves(n: int) -> bool:
+        bounds = _wilson_at_rate(observed_rate, n, z)
+        return bounds.lower >= threshold if margin > 0 else bounds.upper < threshold
 
-    # PASS needs the lower bound at or above the threshold, so equality is
-    # enough. FAIL needs the upper bound strictly below it, so an n that lands
-    # exactly on the boundary has to be nudged up by one item.
-    if margin < 0 and float(smallest) == exact:
-        smallest += 1
-    return smallest
+    # Arithmetic on the inverse formula can round past an integer in
+    # either direction. At a fixed rate the interval contracts with n,
+    # so bracket the crossing and find the first integer that clears it.
+    root = z * math.sqrt(threshold * (1.0 - threshold)) / abs(margin)
+    # Cap the bracket too. Doubling a finite estimate can exceed the
+    # representable range even when the actual answer fits.
+    max_n = int(sys.float_info.max)
+    low, high = 0, max(1, math.ceil(min(root * root, max_n)))
+    while not resolves(high):
+        if high == max_n:
+            raise ValueError("required sample size exceeds floating-point range")
+        low, high = high, min(2 * high, max_n)
+    while high - low > 1:
+        mid = (low + high) // 2
+        if resolves(mid):
+            high = mid
+        else:
+            low = mid
+    return high
 
 
 @dataclass(frozen=True)

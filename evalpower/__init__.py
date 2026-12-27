@@ -22,6 +22,7 @@ from .metrics import (
 )
 from .planning import SampleSizeRequirement, required_n, requirement_for
 from .report import Analysis, DimensionAnalysis, analysis_to_dict, analyze, render_json, render_markdown
+from .sampling import DimensionForecast, wilson_power
 from .verdicts import (
     Verdict,
     benjamini_hochberg,
@@ -34,6 +35,7 @@ __version__ = "0.1.0"
 __all__ = [
     "Analysis",
     "DimensionAnalysis",
+    "DimensionForecast",
     "DimensionMetrics",
     "Interval",
     "SampleSizeRequirement",
@@ -53,5 +55,6 @@ __all__ = [
     "validate_results",
     "verdict_from_interval",
     "wilson_interval",
+    "wilson_power",
     "z_for_confidence",
 ]

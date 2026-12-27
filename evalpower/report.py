@@ -7,6 +7,7 @@ the verdict it just printed?
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -25,11 +26,12 @@ from .metrics import (
     validate_results,
 )
 from .planning import SampleSizeRequirement, requirement_for
+from .sampling import wilson_power
 from .verdicts import (
     DEFAULT_THRESHOLD,
     Verdict,
     VerdictChange,
-    benjamini_hochberg,
+    _directional_bh,
     count_changed_verdicts,
     default_fdr_q,
     score_test_pvalues,
@@ -114,8 +116,8 @@ def analyze(
     verdicts = [verdict_from_interval(item.wilson, threshold) for item in metrics]
 
     pvalues = [score_test_pvalues(item.passes, item.n, threshold) for item in metrics]
-    pass_rejected, pass_adjusted = benjamini_hochberg([pair[0] for pair in pvalues], q)
-    fail_rejected, fail_adjusted = benjamini_hochberg([pair[1] for pair in pvalues], q)
+    pass_rejected, pass_adjusted = _directional_bh(metrics, [p[0] for p in pvalues], q, threshold, Verdict.PASS)
+    fail_rejected, fail_adjusted = _directional_bh(metrics, [p[1] for p in pvalues], q, threshold, Verdict.FAIL)
 
     adjusted_verdicts = [
         verdict_from_pvalues(pass_rejected[index], fail_rejected[index], metrics[index].rate, threshold)
@@ -280,7 +282,7 @@ def _headline(analysis: Analysis) -> List[str]:
     lines = [
         "## Headline",
         "",
-        "`{0}` scored {1} {2} across {3} {4} at threshold {5:.2f} "
+        "`{0}` scored {1} {2} across {3} {4} at threshold {5} "
         "with {6:.0%} intervals.".format(
             analysis.source,
             analysis.n_items,
@@ -307,22 +309,20 @@ def _headline(analysis: Analysis) -> List[str]:
         )
     else:
         mean_width = mean_interval_width([item.metrics.wilson for item in analysis.dimensions])
-        lines.append(
-            "Mean {0:.0%} interval width per dimension is {1:.4f}, against "
-            "{2:.4f} for the same rows pooled into one estimate. Decomposition "
-            "added no evidence, so it bought {3} narrower questions at the cost "
-            "of making every answer {4:.1f} times less precise.".format(
-                analysis.confidence, mean_width, pooled_width, k, mean_width / pooled_width
-            )
+        comparison = (
+            "Mean {0:.0%} Wilson interval width across dimensions is {1:.4f}. "
+            "The pooled width is {2:.4f}.".format(analysis.confidence, mean_width, pooled_width)
         )
+        if pooled_width > 0.0:
+            comparison += " The mean is {0:.1f} times the pooled width.".format(mean_width / pooled_width)
+        lines.append(comparison)
     lines.append("")
 
     indeterminate = counts[Verdict.INDETERMINATE]
     if indeterminate:
         share = indeterminate / k
         lines.append(
-            "{0} of {1} {2} ({3:.0%}) carry too little data to support any "
-            "verdict at this threshold.".format(
+            "{0} of {1} {2} ({3:.0%}) remain indeterminate at this threshold.".format(
                 indeterminate, k, _plural(k, "dimension", "dimensions"), share
             )
         )
@@ -365,6 +365,32 @@ def _per_dimension_table(analysis: Analysis) -> List[str]:
     return lines
 
 
+def _unadjusted_fail_note(analysis: Analysis) -> str:
+    """Price a family of unadjusted Wilson decisions at the threshold."""
+    if analysis.n_items != analysis.n_rows:
+        return (
+            "Some rows share an item ID or lack one. The probability of at least one "
+            "unadjusted FAIL depends on how outcomes across dimensions are related, "
+            "so the independence estimate is withheld."
+        )
+
+    # A dimension fails with its actual finite-sample tail probability,
+    # independent of the q chosen for Benjamini-Hochberg. Calculate each
+    # distinct sample size once and multiply the no-FAIL probabilities.
+    sizes = Counter(item.metrics.n for item in analysis.dimensions)
+    no_fail = 1.0
+    for n, count in sizes.items():
+        result = wilson_power(
+            n, true_rate=analysis.threshold, threshold=analysis.threshold, confidence=analysis.confidence
+        )
+        no_fail *= (1.0 - result.fail_probability) ** count
+    return (
+        "If all trials are independent within and across dimensions and every true pass rate "
+        "equals the threshold, the chance of at least one unadjusted FAIL at these sample "
+        "sizes is about {0:.1%}.".format(1.0 - no_fail)
+    )
+
+
 def _multiplicity(analysis: Analysis) -> List[str]:
     """Render the multiple comparisons section."""
     k = analysis.k
@@ -372,7 +398,10 @@ def _multiplicity(analysis: Analysis) -> List[str]:
         "## Multiple comparisons",
         "",
         "{0} {1} tested at once against the same threshold. Benjamini-Hochberg "
-        "at q = {2:.4g} controls the false discovery rate across the family.".format(
+        "at q = {2:.4g} targets the false discovery rate separately for PASS and FAIL. "
+        "Control assumes valid p values and independence or suitable positive dependence. "
+        "The score test p values are approximate. At each rank the directional "
+        "rule includes equality for PASS and requires strict separation for FAIL.".format(
             k, _plural(k, "dimension is", "dimensions are"), analysis.fdr_q
         ),
         "",
@@ -409,12 +438,7 @@ def _multiplicity(analysis: Analysis) -> List[str]:
             )
     lines.append("")
     if k > 1:
-        lines.append(
-            "With {0} independent comparisons at a one sided error rate of "
-            "{1:.4g}, the chance of at least one dimension failing by chance "
-            "alone when every dimension truly meets the threshold is "
-            "{2:.1%}.".format(k, analysis.fdr_q, 1.0 - (1.0 - analysis.fdr_q) ** k)
-        )
+        lines.append(_unadjusted_fail_note(analysis))
         lines.append("")
     return lines
 
@@ -424,14 +448,14 @@ def _planning(analysis: Analysis) -> List[str]:
     pending = [item for item in analysis.dimensions if item.requirement is not None]
     lines = ["## Required sample size", ""]
     if not pending:
-        lines.append("No dimension is indeterminate, so no dimension needs more data.")
+        lines.append("There are no indeterminate unadjusted verdicts to project.")
         lines.append("")
         return lines
 
     lines.append(
-        "For each indeterminate dimension, the smallest n whose interval would "
-        "clear the threshold if the observed rate held. This is the number to "
-        "budget before running the eval, not after."
+        "These projections hold each observed rate fixed, even when it implies a "
+        "fractional pass count. A fresh sample can give a different verdict. "
+        "Use `evalpower.wilson_power` with a hypothesized true rate to compare budgets."
     )
     lines.append("")
     lines.append("| Dimension | current n | rate | required n | additional items | would resolve to |")
@@ -464,16 +488,16 @@ def _planning(analysis: Analysis) -> List[str]:
         total_required = sum(item.required_n for item in resolvable)
         total_current = sum(item.current_n for item in resolvable)
         lines.append(
-            "Resolving every indeterminate dimension takes {0} items in total, "
-            "against the {1} currently spent on them: a {2:.1f}x increase.".format(
+            "At the observed rates, the finite projections total {0} items, "
+            "or {2:.1f} times the {1} currently scored on those dimensions.".format(
                 total_required, total_current, total_required / total_current
             )
         )
         lines.append("")
     if unresolvable:
         lines.append(
-            "Sitting exactly on the threshold never resolves at any sample "
-            "size: {0}.".format(", ".join("`{0}`".format(name) for name in unresolvable))
+            "No finite projection exists while the observed rate stays exactly "
+            "at the threshold for {0}.".format(", ".join("`{0}`".format(name) for name in unresolvable))
         )
         lines.append("")
     return lines
@@ -513,9 +537,8 @@ def _aggregate(analysis: Analysis) -> List[str]:
     parts = ["{0} {1}".format(counts[verdict], verdict) for verdict in Verdict if counts[verdict]]
     lines.append(
         "The aggregate verdict is {0}, but {1} of {2} dimensions disagree with "
-        "it ({3}). The pooled estimate borrows precision from dimensions that "
-        "were never in doubt, so it can look decisive while most of the "
-        "sub-components it summarizes are not.".format(
+        "it ({3}). The pooled rate weights dimensions by row count. It cannot "
+        "establish that every dimension meets the threshold.".format(
             analysis.aggregate_verdict, len(disagreeing), analysis.k, ", ".join(parts)
         )
     )
@@ -549,10 +572,9 @@ def render_markdown(analysis: Analysis) -> str:
     lines.extend(_planning(analysis))
     lines.extend(_aggregate(analysis))
     lines.append(
-        "Wilson intervals and score test p values are two views of the same "
-        "test, so an interval verdict and an unadjusted p value never "
-        "disagree. Bootstrap intervals are reported alongside because they "
-        "make no normal approximation, and because where they diverge from "
-        "Wilson is itself informative."
+        "Wilson bounds invert the score test. Verdicts use the computed bounds "
+        "before display rounding. A separately calculated p value can round "
+        "across a cutoff. Use the verdict fields in the JSON report for decisions. "
+        "Bootstrap intervals provide a separate estimate of uncertainty."
     )
     return "\n".join(lines).rstrip() + "\n"

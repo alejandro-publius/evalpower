@@ -144,7 +144,9 @@ def z_for_confidence(confidence: float = DEFAULT_CONFIDENCE) -> float:
     confidence = float(confidence)
     if not 0.0 < confidence < 1.0:
         raise ValueError("confidence must be strictly between 0 and 1, got {0!r}".format(confidence))
-    return normal_ppf(1.0 - (1.0 - confidence) / 2.0)
+    # Work in the small tail. At the largest representable confidence
+    # below 1, subtracting that tail from 1 would round to exactly 1.
+    return -normal_ppf((1.0 - confidence) / 2.0)
 
 
 @dataclass(frozen=True)
@@ -191,10 +193,9 @@ def wilson_interval(successes: int, n: int, confidence: float = DEFAULT_CONFIDEN
         halfwidth = z / (1 + z^2 / n)
                     * sqrt(p(1 - p) / n + z^2 / (4 n^2))
 
-    The Wilson interval is the inversion of the score test, which is what
-    makes it interchangeable with the p values in :mod:`evalpower.verdicts`
-    and with the closed form in :mod:`evalpower.planning`. It stays inside
-    [0, 1] and does not collapse to a point when ``p`` is 0 or 1.
+    The Wilson interval inverts the score test. Its computed endpoints
+    define the decision at equality, where a separate calculation of the
+    normal tail can round to the other side of the cutoff.
 
     Args:
         successes: Number of passing items.
@@ -204,12 +205,22 @@ def wilson_interval(successes: int, n: int, confidence: float = DEFAULT_CONFIDEN
     Returns:
         The Wilson score interval, clipped to [0, 1].
     """
-    p = pass_rate(successes, n)
-    z = z_for_confidence(confidence)
-    z_sq = z * z
-    denominator = 1.0 + z_sq / n
-    center = (p + z_sq / (2.0 * n)) / denominator
-    halfwidth = (z / denominator) * math.sqrt(p * (1.0 - p) / n + z_sq / (4.0 * n * n))
+    return _wilson_at_rate(pass_rate(successes, n), n, z_for_confidence(confidence))
+
+
+def _wilson_at_rate(p: float, n: int, z: float) -> Interval:
+    """Shared endpoint arithmetic, including projections with fractional counts."""
+    # Scale first to avoid forming n**2 for large projections. At saturation
+    # one root is known exactly, so avoid subtracting nearly equal terms.
+    scale = z / math.sqrt(n)
+    square = scale * scale
+    denominator = 1.0 + square
+    if p == 0.0:
+        return Interval(0.0, square / denominator)
+    if p == 1.0:
+        return Interval(1.0 / denominator, 1.0)
+    center = (p + square / 2.0) / denominator
+    halfwidth = (scale / denominator) * math.sqrt(p * (1.0 - p) + square / 4.0)
     return Interval(max(0.0, center - halfwidth), min(1.0, center + halfwidth))
 
 

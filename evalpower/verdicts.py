@@ -4,12 +4,10 @@ A verdict is not "pass or fail". An interval that straddles the threshold
 supports neither, and calling that a pass or a fail is the error this package
 exists to catch. There are three outcomes, and the third one is common.
 
-The tests here are score tests, which is deliberate: the Wilson interval in
-:mod:`evalpower.metrics` is the inversion of the score test, so the interval
-verdict and the p value verdict agree exactly at matching levels. A two sided
-Wilson interval at confidence ``1 - alpha`` has its lower bound at or above
-the threshold if and only if the one sided p value for PASS is at most
-``alpha / 2``.
+The Wilson interval inverts the score test. In the report, directional
+decisions use the actual endpoints to settle ties. Independently computed
+normal tails and inverse quantiles can fall on opposite sides of a cutoff
+by a few floating-point units.
 """
 
 from __future__ import annotations
@@ -19,7 +17,15 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Sequence, Tuple
 
-from .metrics import DEFAULT_CONFIDENCE, Interval, normal_cdf, pass_rate
+from .metrics import (
+    DEFAULT_CONFIDENCE,
+    DimensionMetrics,
+    Interval,
+    _wilson_at_rate,
+    normal_cdf,
+    normal_ppf,
+    pass_rate,
+)
 
 __all__ = [
     "DEFAULT_THRESHOLD",
@@ -110,7 +116,7 @@ def score_test_z(successes: int, n: int, threshold: float = DEFAULT_THRESHOLD) -
     if not 0.0 < threshold < 1.0:
         raise ValueError("threshold must be strictly between 0 and 1, got {0!r}".format(threshold))
     p = pass_rate(successes, n)
-    standard_error = math.sqrt(threshold * (1.0 - threshold) / n)
+    standard_error = math.sqrt(threshold * (1.0 - threshold)) / math.sqrt(n)
     return (p - threshold) / standard_error
 
 
@@ -145,6 +151,10 @@ def benjamini_hochberg(pvalues: Sequence[float], q: float) -> Tuple[List[bool], 
     ``p_(i) <= (i / k) * q`` and reject every hypothesis up to that rank.
     The adjusted p values are the running minimum, taken from the largest
     rank downward, of ``(k / j) * p_(j)``.
+
+    This generic procedure includes equality. The report retains these
+    adjusted p values and uses directional Wilson comparisons at each
+    step for verdicts, where FAIL requires strict separation.
 
     Args:
         pvalues: One p value per hypothesis, in any order.
@@ -182,6 +192,51 @@ def benjamini_hochberg(pvalues: Sequence[float], q: float) -> Tuple[List[bool], 
     for rank, index in enumerate(order, start=1):
         adjusted[index] = adjusted_sorted[rank - 1]
         rejected[index] = adjusted_sorted[rank - 1] <= q
+    return rejected, adjusted
+
+
+def _directional_bh(
+    metrics: Sequence[DimensionMetrics],
+    pvalues: Sequence[float],
+    q: float,
+    threshold: float,
+    direction: Verdict,
+) -> Tuple[List[bool], List[float]]:
+    """Apply BH with the report's PASS-inclusive, FAIL-strict endpoint rule.
+
+    Start at rank k. If only r tests meet that cutoff, no rank above r
+    can qualify at a smaller cutoff. Repeat at r until the largest viable
+    rank is found. Checking the whole surviving group also treats tied
+    evidence identically regardless of its input order.
+    """
+    _, adjusted = benjamini_hochberg(pvalues, q)
+    k = len(metrics)
+    candidates = list(range(k))
+    while candidates:
+        alpha = q * (len(candidates) / k)
+        confidence = 1.0 - 2.0 * alpha
+        if 0.0 < confidence < 1.0:
+            # Keep the supplied tail. A round trip through confidence
+            # can change a tiny but representable cutoff substantially.
+            z = -normal_ppf(alpha)
+            keep = [
+                i for i in candidates
+                if verdict_from_interval(_wilson_at_rate(metrics[i].rate, metrics[i].n, z), threshold) is direction
+            ]
+        else:
+            # Some one-sided levels have no representable two-sided
+            # confidence, including q >= 0.5. Compare the tails directly.
+            keep = [
+                i for i in candidates
+                if (pvalues[i] <= alpha if direction is Verdict.PASS else pvalues[i] < alpha)
+            ]
+        if len(keep) == len(candidates):
+            break
+        candidates = keep
+
+    rejected = [False] * k
+    for i in candidates:
+        rejected[i] = True
     return rejected, adjusted
 
 
