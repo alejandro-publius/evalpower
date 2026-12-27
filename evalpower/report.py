@@ -31,7 +31,7 @@ from .verdicts import (
     DEFAULT_THRESHOLD,
     Verdict,
     VerdictChange,
-    benjamini_hochberg,
+    _directional_bh,
     count_changed_verdicts,
     default_fdr_q,
     score_test_pvalues,
@@ -116,8 +116,8 @@ def analyze(
     verdicts = [verdict_from_interval(item.wilson, threshold) for item in metrics]
 
     pvalues = [score_test_pvalues(item.passes, item.n, threshold) for item in metrics]
-    pass_rejected, pass_adjusted = benjamini_hochberg([pair[0] for pair in pvalues], q)
-    fail_rejected, fail_adjusted = benjamini_hochberg([pair[1] for pair in pvalues], q)
+    pass_rejected, pass_adjusted = _directional_bh(metrics, [p[0] for p in pvalues], q, threshold, Verdict.PASS)
+    fail_rejected, fail_adjusted = _directional_bh(metrics, [p[1] for p in pvalues], q, threshold, Verdict.FAIL)
 
     adjusted_verdicts = [
         verdict_from_pvalues(pass_rejected[index], fail_rejected[index], metrics[index].rate, threshold)
@@ -282,7 +282,7 @@ def _headline(analysis: Analysis) -> List[str]:
     lines = [
         "## Headline",
         "",
-        "`{0}` scored {1} {2} across {3} {4} at threshold {5:.2f} "
+        "`{0}` scored {1} {2} across {3} {4} at threshold {5} "
         "with {6:.0%} intervals.".format(
             analysis.source,
             analysis.n_items,
@@ -309,22 +309,20 @@ def _headline(analysis: Analysis) -> List[str]:
         )
     else:
         mean_width = mean_interval_width([item.metrics.wilson for item in analysis.dimensions])
-        lines.append(
-            "Mean {0:.0%} interval width per dimension is {1:.4f}, against "
-            "{2:.4f} for the same rows pooled into one estimate. Decomposition "
-            "added no evidence, so it bought {3} narrower questions at the cost "
-            "of making every answer {4:.1f} times less precise.".format(
-                analysis.confidence, mean_width, pooled_width, k, mean_width / pooled_width
-            )
+        comparison = (
+            "Mean {0:.0%} Wilson interval width across dimensions is {1:.4f}. "
+            "The pooled width is {2:.4f}.".format(analysis.confidence, mean_width, pooled_width)
         )
+        if pooled_width > 0.0:
+            comparison += " The mean is {0:.1f} times the pooled width.".format(mean_width / pooled_width)
+        lines.append(comparison)
     lines.append("")
 
     indeterminate = counts[Verdict.INDETERMINATE]
     if indeterminate:
         share = indeterminate / k
         lines.append(
-            "{0} of {1} {2} ({3:.0%}) carry too little data to support any "
-            "verdict at this threshold.".format(
+            "{0} of {1} {2} ({3:.0%}) remain indeterminate at this threshold.".format(
                 indeterminate, k, _plural(k, "dimension", "dimensions"), share
             )
         )
@@ -402,7 +400,8 @@ def _multiplicity(analysis: Analysis) -> List[str]:
         "{0} {1} tested at once against the same threshold. Benjamini-Hochberg "
         "at q = {2:.4g} targets the false discovery rate separately for PASS and FAIL. "
         "Control assumes valid p values and independence or suitable positive dependence. "
-        "The score test p values are approximate.".format(
+        "The score test p values are approximate. At each rank the directional "
+        "rule includes equality for PASS and requires strict separation for FAIL.".format(
             k, _plural(k, "dimension is", "dimensions are"), analysis.fdr_q
         ),
         "",
@@ -538,9 +537,8 @@ def _aggregate(analysis: Analysis) -> List[str]:
     parts = ["{0} {1}".format(counts[verdict], verdict) for verdict in Verdict if counts[verdict]]
     lines.append(
         "The aggregate verdict is {0}, but {1} of {2} dimensions disagree with "
-        "it ({3}). The pooled estimate borrows precision from dimensions that "
-        "were never in doubt, so it can look decisive while most of the "
-        "sub-components it summarizes are not.".format(
+        "it ({3}). The pooled rate weights dimensions by row count. It cannot "
+        "establish that every dimension meets the threshold.".format(
             analysis.aggregate_verdict, len(disagreeing), analysis.k, ", ".join(parts)
         )
     )
@@ -574,10 +572,9 @@ def render_markdown(analysis: Analysis) -> str:
     lines.extend(_planning(analysis))
     lines.extend(_aggregate(analysis))
     lines.append(
-        "Wilson intervals and score test p values are two views of the same "
-        "test, so an interval verdict and an unadjusted p value never "
-        "disagree. Bootstrap intervals are reported alongside because they "
-        "make no normal approximation, and because where they diverge from "
-        "Wilson is itself informative."
+        "Wilson bounds invert the score test. Verdicts use the computed bounds "
+        "before display rounding. A separately calculated p value can round "
+        "across a cutoff. Use the verdict fields in the JSON report for decisions. "
+        "Bootstrap intervals provide a separate estimate of uncertainty."
     )
     return "\n".join(lines).rstrip() + "\n"

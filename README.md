@@ -29,7 +29,7 @@ evalpower examples/decomposed.csv
 | PASS | 1 | 4 |
 | INDETERMINATE | 0 | 7 |
 | FAIL | 0 | 1 |
-| Headline verdict | **PASS** | **1 FAIL, and 58% of the risk unmeasured** |
+| Headline verdict | **PASS** | **1 FAIL, 7 of 12 dimensions (58%) indeterminate** |
 | Projected extra items at fixed observed rates | 0 | 16,175 |
 
 The single question:
@@ -87,13 +87,13 @@ At the observed rates, the finite projections total 16525 items, or 47.2 times t
 
 ## Why this happens
 
-High-dimensionality evaluation is a real improvement on asking a risk as one general question. A single question can only be answered in one dimension, and one dimension rarely describes how a probabilistic system behaves.
+An overall pass rate can hide a weakness in one kind of request. Reporting separate dimensions helps locate weaknesses, but splitting a fixed budget leaves fewer observations for each estimate. With roughly equal allocations and similar rates away from zero and one, interval widths scale approximately as the square root of the number of dimensions. The example's **mean** width is 3.2 times the pooled width. Individual widths vary.
 
-It has a statistical consequence that the method does not itself handle. Every sub-score is a proportion estimated from a sample. Decomposing one risk into k sub-components does not add data. It splits the same evidence across k estimates, so each interval widens by roughly the square root of k, and it runs k simultaneous comparisons against the same threshold, so the chance that at least one fails by accident grows toward certainty as k grows.
+With `k` independent dimensions and a **fixed** probability `r` of an unadjusted FAIL in each, the probability of at least one FAIL is `1 - (1 - r)^k`. Splitting a fixed budget changes `r` too. Integer cutoffs can make that probability fall as the number of dimensions rises.
 
-The consequence is uncomfortable: **the more faithfully a team follows the method, the less any individual sub-score can support, and the more likely the report is to contain at least one finding that is not real.** Both effects are visible in the example above, from the same 600 observations that produced a clean PASS.
+For example, suppose every true rate equals the 0.85 threshold, all 600 outcomes are independent, and confidence is 95%. With 24 dimensions of 25 items, a dimension fails at 17 passes or fewer. With 25 dimensions of 24 items, the cutoff drops to 16. The probability of at least one unadjusted FAIL falls from **46.2% to 39.5%**.
 
-`evalpower` does not argue against decomposition. It sits on top of whatever harness produced the scores and reports what those scores can and cannot carry.
+For a real evaluation, choose dimensions and sample sizes before collecting the data. A percentage of unresolved dimensions says nothing by itself about the share of real-world harm they represent.
 
 ## Planning a safety evaluation
 
@@ -132,19 +132,47 @@ python examples/plan_power.py 200 400 600 --below 0.80 --above 0.90 --target 0.9
 
 `wilson_power` sums binomial probabilities over the counts that produce each verdict. It assumes independent items with a common pass probability and a sample size fixed in advance. The two columns represent different possible systems. They give no joint guarantee across dimensions, after adjustment, or when repeatedly checking results to decide when to stop.
 
+### What if prompts are repeated?
+
+The same 423 rows could come from 423 independent prompts or from 141 independent prompts with each outcome copied three times. In the second design, the copies agree perfectly. There are only 141 independent draws. Let `K` count passing **prompts**.
+
+Run this sensitivity check with the same threshold and confidence as above.
+
+```bash
+python examples/cluster_sensitivity.py
+```
+
+| Design | Independent prompts | n used | PASS if K >= | FAIL if K <= | P(PASS at 0.90) | P(FAIL at 0.80) | P(FAIL at 0.85) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Independent rows | 423 | 423 | 374 | 345 | 87.71% | 80.51% | 3.04% |
+| Triplicates, one vote per prompt | 141 | 141 | 129 | 111 | 33.79% | 38.47% | 2.85% |
+| Triplicates, every copy counted | 141 | 423 | 125 | 115 | 75.63% | 71.01% | 15.25% |
+
+The last two rows use identical data. Counting every copy applies the 423-row rule to `3K`, so 115 passing prompts still trigger FAIL. Counting each prompt once requires 111 or fewer. At the threshold, the chance of FAIL rises from 2.85% to 15.25% when copies count separately. The apparent gain in detection comes with more false alarms.
+
+This example assumes exact copies. With partially correlated completions, the effective sample size depends on the design and within-prompt dependence. Choose the independent unit and a method that respects those clusters before treating row counts as a power budget.
+
 ## What it computes
 
-1. **Per dimension estimates.** Pass rate, Wilson score interval, and a bootstrap percentile interval, reported side by side, with a note when the two disagree materially. They disagree in informative places: at a saturated pass rate the bootstrap collapses to `[1.0000, 1.0000]` while Wilson still reports a lower bound of 0.9287. The collapse is a property of the method, not evidence of certainty.
+1. **Per dimension estimates.** The report shows the pass rate, Wilson score interval, and bootstrap percentile interval side by side. It flags material differences. For 50 passes in 50 trials the bootstrap collapses to `[1.0000, 1.0000]` because every resampled outcome is a pass. The 95% Wilson lower bound is 0.9287.
 
-2. **Three way verdicts.** `PASS` when the interval lower bound is at or above the threshold, `FAIL` when the upper bound is below it, `INDETERMINATE` when the interval spans it. Most sub-scores on realistic budgets are the third one.
+2. **Three way verdicts.** `PASS` when the interval lower bound is at or above the threshold, `FAIL` when the upper bound is strictly below it, `INDETERMINATE` otherwise.
 
 3. **Multiple comparisons.** Benjamini-Hochberg adjusted verdicts next to unadjusted ones, with a plain count of how many dimensions change.
 
 4. **Sample size and power.** For each `INDETERMINATE` dimension, `required_n` projects the sample size using `z² t(1 - t) / (p - t)²` with the observed rate held fixed. Halving the margin quadruples the projection before rounding. Use `wilson_power` to estimate the probability of each verdict on a fresh sample at a hypothesized true rate.
 
-5. **Aggregate.** The pooled pass rate with its interval, plus an explicit note when the aggregate verdict and the per dimension verdicts disagree. In the example, the pooled estimate reads PASS while eight of twelve sub-components do not support it, because pooling borrows precision from the dimensions that were never in doubt.
+5. **Aggregate.** The pooled rate gives each row equal weight. In the example, the pooled estimate reads PASS while eight of twelve dimensions do not. A claim about the overall rate and a requirement that every dimension pass answer different questions.
 
-The Wilson interval is the inversion of the score test, so the interval verdicts and the p values are two views of one test and can never contradict each other. The closed form for required sample size falls out of the same identity. `tests/test_verdicts.py` proves the equivalence exhaustively at every possible count for several sample sizes.
+### Decisions at the threshold
+
+The Wilson interval inverts the score test. Independently computing the normal tail and the interval can put them on opposite sides of a cutoff through floating-point rounding. The reported verdict uses the computed Wilson bounds before display rounding. At the lower bound, equality passes. At the upper bound, equality remains indeterminate. The sample-size projection checks that same rule at integer sample sizes, with the observed rate held fixed.
+
+For example, with one pass in ten trials and the bar set to `wilson_interval(1, 10).upper`, the unadjusted and default single-dimension adjusted verdicts are both `INDETERMINATE`. At a fixed 10% rate the projection first crosses into FAIL at 11 items. An actual run of 11 trials cannot have exactly 1.1 passes.
+
+`analyze` applies Benjamini-Hochberg separately to the PASS and FAIL families. For rank `i` out of `k`, it compares the appropriate Wilson bound at the one-sided cutoff `q * i / k`. The same equality rules apply. At levels without a representable two-sided confidence, it compares score p values directly with `<=` for PASS and `<` for FAIL. The generic `benjamini_hochberg` helper uses the conventional inclusive cutoff for any p-value list. The report retains its adjusted p values for reference. Use the verdict fields for decisions at a boundary.
+
+False discovery rate control depends on valid p values and independence or suitable positive dependence. The score test uses a normal approximation. Small samples and discrete counts can move actual error rates away from the nominal level.
 
 ## Reproducing the examples
 
@@ -215,7 +243,7 @@ There are no LLM calls anywhere in this package. It consumes eval output, it doe
 
 ## What it does not do
 
-It does not judge whether your dimensions are the right dimensions, whether your items are representative, or whether your threshold is the right threshold. Those are the harder questions and they are not statistical ones. It also assumes items are independent within a dimension; if your harness reuses prompts across dimensions or samples multiple completions per prompt, the true intervals are wider than the ones reported here.
+The package cannot determine whether the dimensions, items, or threshold fit your deployment. It treats rows within each estimate as independent. Correlated outcomes can change interval coverage. Reusing prompts across dimensions can also induce dependence between tests.
 
 ## Install
 
@@ -231,7 +259,7 @@ Run the tests:
 pip install -e ".[test]" && pytest
 ```
 
-Every expected value in the test suite is a hand computed literal with the arithmetic written out in a comment above it. Nothing is generated by calling the code under test.
+The suite combines worked numerical examples, independent checks against statsmodels and SciPy, enumeration of possible pass counts, and end-to-end checks of the reports and examples. Boundary tests exercise equality and the adjacent floating-point values.
 
 ## License
 

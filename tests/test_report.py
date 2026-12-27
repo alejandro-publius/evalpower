@@ -101,6 +101,8 @@ def test_example_family_fail_probability_is_a_boundary_scenario() -> None:
     assert "every true pass rate equals the threshold" in report
     assert "about 30.7%" in report
     assert "26.2%" not in report
+    assert "The mean is 3.2 times the pooled width." in report
+    assert "every answer" not in report
 
 
 def test_shared_items_withhold_the_independent_family_estimate() -> None:
