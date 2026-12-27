@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/format/).
 
+## Unreleased
+
+- Repeated item IDs across dimensions now trigger a conservative item-level
+  bound for the pooled verdict and `--fail-on-indeterminate`. The pooled
+  mean and individual dimension estimates are unchanged. JSON exposes the
+  decision interval and method. Independent-row intervals remain available
+  as comparison values. See [the worked example](examples/repeated-items.md).
+- Preserve leading zeros and literal NA identifiers when loading data.
+  Reject missing or blank IDs and dimensions before grouping.
+
 ## [0.1.0] - 2026-09-07
 
 ### Added

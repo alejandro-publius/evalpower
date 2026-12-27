@@ -305,7 +305,7 @@ def validate_results(frame: pd.DataFrame) -> pd.DataFrame:
         frame: Raw results, one row per (item, dimension) pair.
 
     Returns:
-        A copy with ``dimension`` as string and ``passed`` as int.
+        A copy with string identifiers and ``passed`` as int.
 
     Raises:
         ValueError: on missing columns, an empty frame, values outside
@@ -318,7 +318,11 @@ def validate_results(frame: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("results are empty")
 
     normalized = frame.loc[:, list(REQUIRED_COLUMNS)].copy()
-    normalized["dimension"] = normalized["dimension"].astype(str)
+    for column in ("item_id", "dimension"):
+        labels = normalized[column]
+        if labels.isna().any() or labels.astype(str).str.strip().eq("").any():
+            raise ValueError("column {0!r} contains a missing or blank identifier".format(column))
+        normalized[column] = labels.astype(str)
 
     passed = pd.to_numeric(normalized["passed"], errors="coerce")
     if passed.isna().any():

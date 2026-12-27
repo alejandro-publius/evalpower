@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from .items import ItemBound, bound_by_item
 from .metrics import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_BOOTSTRAP_SEED,
@@ -74,6 +75,14 @@ class Analysis:
     aggregate: DimensionMetrics
     aggregate_verdict: Verdict
     changes: List[VerdictChange]
+    item_bound: Optional[ItemBound] = None
+
+    @property
+    def aggregate_interval(self) -> Interval:
+        """The interval used for both the reported verdict and the CI gate."""
+        if self.item_bound is not None:
+            return self.item_bound.interval
+        return self.aggregate.wilson
 
     @property
     def k(self) -> int:
@@ -141,16 +150,20 @@ def analyze(
         )
 
     aggregate = pooled_metrics(validated, "ALL", confidence, resamples, seed, tolerance)
+    sizes = validated.groupby("item_id", sort=False).size().tolist()
+    item_bound = bound_by_item(aggregate.passes, sizes, confidence) if len(sizes) < len(validated) else None
+    decision = aggregate.wilson if item_bound is None else item_bound.interval
     return Analysis(
         source=source,
         threshold=threshold,
         confidence=confidence,
         fdr_q=q,
         n_rows=len(validated),
-        n_items=int(validated["item_id"].nunique()),
+        n_items=len(sizes),
         dimensions=dimensions,
         aggregate=aggregate,
-        aggregate_verdict=verdict_from_interval(aggregate.wilson, threshold),
+        aggregate_verdict=verdict_from_interval(decision, threshold),
+        item_bound=item_bound,
         changes=count_changed_verdicts(
             [item.dimension for item in metrics], verdicts, adjusted_verdicts
         ),
@@ -231,6 +244,15 @@ def analysis_to_dict(analysis: Analysis) -> Dict[str, Any]:
         "dimensions": [_dimension_to_dict(item) for item in analysis.dimensions],
         "aggregate": _metrics_to_dict(analysis.aggregate),
         "aggregate_verdict": str(analysis.aggregate_verdict),
+        "aggregate_method": "hoeffding_by_item" if analysis.item_bound else "wilson",
+        "aggregate_interval": _interval_to_dict(analysis.aggregate_interval),
+        "item_bound": None if analysis.item_bound is None else {
+            "distinct_items": analysis.item_bound.distinct_items,
+            "repeated_items": analysis.item_bound.repeated_items,
+            "largest_cluster": analysis.item_bound.largest_cluster,
+            "effective_items": analysis.item_bound.effective_items,
+            "row_wilson_verdict": str(verdict_from_interval(analysis.aggregate.wilson, analysis.threshold)),
+        },
         "changes": [
             {
                 "dimension": change.dimension,
@@ -299,7 +321,12 @@ def _headline(analysis: Analysis) -> List[str]:
         "",
     ]
     pooled_width = analysis.aggregate.wilson.width
-    if k == 1:
+    if analysis.item_bound is not None:
+        lines.append(
+            "**Repeated items.** {0} rows come from {1} items. The aggregate verdict uses "
+            "an interval that allows dependence within items. See Aggregate.".format(analysis.n_rows, analysis.n_items)
+        )
+    elif k == 1:
         lines.append(
             "One dimension is the degenerate case: the per dimension estimate "
             "and the pooled estimate are the same {0:.0%} interval, of width "
@@ -309,10 +336,9 @@ def _headline(analysis: Analysis) -> List[str]:
         mean_width = mean_interval_width([item.metrics.wilson for item in analysis.dimensions])
         lines.append(
             "Mean {0:.0%} interval width per dimension is {1:.4f}, against "
-            "{2:.4f} for the same rows pooled into one estimate. Decomposition "
-            "added no evidence, so it bought {3} narrower questions at the cost "
-            "of making every answer {4:.1f} times less precise.".format(
-                analysis.confidence, mean_width, pooled_width, k, mean_width / pooled_width
+            "{2:.4f} for the same rows pooled into one estimate. The ratio of "
+            "the mean category width to the pooled width is {3:.1f}.".format(
+                analysis.confidence, mean_width, pooled_width, mean_width / pooled_width
             )
         )
     lines.append("")
@@ -372,7 +398,9 @@ def _multiplicity(analysis: Analysis) -> List[str]:
         "## Multiple comparisons",
         "",
         "{0} {1} tested at once against the same threshold. Benjamini-Hochberg "
-        "at q = {2:.4g} controls the false discovery rate across the family.".format(
+        "at q = {2:.4g} is applied separately to pass and fail tests. Its false discovery "
+        "guarantee needs valid p-values and appropriate dependence assumptions. Shared items "
+        "can correlate dimensions.".format(
             k, _plural(k, "dimension is", "dimensions are"), analysis.fdr_q
         ),
         "",
@@ -408,12 +436,14 @@ def _multiplicity(analysis: Analysis) -> List[str]:
                 "- `{0}`: {1} becomes {2}".format(change.dimension, change.unadjusted, change.adjusted)
             )
     lines.append("")
-    if k > 1:
+    if k > 1 and analysis.item_bound is None:
+        nominal = default_fdr_q(analysis.confidence)
         lines.append(
-            "With {0} independent comparisons at a one sided error rate of "
-            "{1:.4g}, the chance of at least one dimension failing by chance "
-            "alone when every dimension truly meets the threshold is "
-            "{2:.1%}.".format(k, analysis.fdr_q, 1.0 - (1.0 - analysis.fdr_q) ** k)
+            "For comparison, {0} independent tests each with false failure probability "
+            "{1:.4g} would give a {2:.1%} chance of at least one false failure. Actual "
+            "score tests are discrete and can have different error rates.".format(
+                k, nominal, 1.0 - (1.0 - nominal) ** k
+            )
         )
         lines.append("")
     return lines
@@ -499,7 +529,32 @@ def _aggregate(analysis: Analysis) -> List[str]:
         ),
         "",
     ]
-    if aggregate.disagreement:
+    if analysis.item_bound is not None:
+        bound = analysis.item_bound
+        lines = [
+            "## Aggregate",
+            "",
+            "{0} passes in {1} rows ({2:.4f}). **{3}** by a {4:.0%} item-level Hoeffding "
+            "interval of {5}.".format(
+                aggregate.passes, aggregate.n, aggregate.rate, analysis.aggregate_verdict,
+                analysis.confidence, bound.interval.format(),
+            ),
+            "",
+            "{0} item IDs repeat across dimensions. The largest contributes {1} scores. "
+            "Effective item count under the bound is {2:.2f}. Each row still carries equal "
+            "weight. This conservative calculation assumes independent items and fixed "
+            "numbers of scores per item. Dependence within items is unrestricted.".format(
+                bound.repeated_items, bound.largest_cluster, bound.effective_items,
+            ),
+            "",
+            "Treating rows as independent would give Wilson {0} ({1}) and bootstrap {2}. "
+            "These are comparison values only.".format(
+                aggregate.wilson.format(), verdict_from_interval(aggregate.wilson, analysis.threshold),
+                aggregate.bootstrap.format(),
+            ),
+            "",
+        ]
+    elif aggregate.disagreement:
         lines.append("Interval disagreement on the pooled estimate: {0}.".format(aggregate.disagreement))
         lines.append("")
 
@@ -513,9 +568,7 @@ def _aggregate(analysis: Analysis) -> List[str]:
     parts = ["{0} {1}".format(counts[verdict], verdict) for verdict in Verdict if counts[verdict]]
     lines.append(
         "The aggregate verdict is {0}, but {1} of {2} dimensions disagree with "
-        "it ({3}). The pooled estimate borrows precision from dimensions that "
-        "were never in doubt, so it can look decisive while most of the "
-        "sub-components it summarizes are not.".format(
+        "it ({3}). A pooled score can hide differences between dimensions.".format(
             analysis.aggregate_verdict, len(disagreeing), analysis.k, ", ".join(parts)
         )
     )
@@ -549,10 +602,8 @@ def render_markdown(analysis: Analysis) -> str:
     lines.extend(_planning(analysis))
     lines.extend(_aggregate(analysis))
     lines.append(
-        "Wilson intervals and score test p values are two views of the same "
-        "test, so an interval verdict and an unadjusted p value never "
-        "disagree. Bootstrap intervals are reported alongside because they "
-        "make no normal approximation, and because where they diverge from "
-        "Wilson is itself informative."
+        "Category verdicts use Wilson intervals, which invert a score test. "
+        "The bootstrap can collapse at a perfect score. See the aggregate section "
+        "for the interval used to decide the pooled verdict."
     )
     return "\n".join(lines).rstrip() + "\n"

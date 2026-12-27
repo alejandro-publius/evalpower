@@ -38,7 +38,8 @@ jobs:
         run: ruff check .
 
   test:
-    runs-on: ubuntu-latest
+    # setup-python publishes CPython 3.9 for Ubuntu 24.04, but not 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
