@@ -11,6 +11,7 @@ from statsmodels.stats.multitest import multipletests
 
 from evalpower import Verdict, analyze, render_markdown, required_n, wilson_interval, wilson_power, z_for_confidence
 from evalpower.report import analysis_to_dict
+from evalpower.verdicts import default_fdr_q
 
 
 def _sample(counts):
@@ -83,8 +84,9 @@ def test_unrepresentable_projection_fails_explicitly():
 
 @pytest.mark.parametrize("reverse_order", [False, True])
 def test_bh_uses_directional_equality_at_an_interior_rank(reverse_order):
-    # Identical evidence at ranks one and two in a family of four. At
-    # q = .05, rank two tests at .025, i.e. the 95% Wilson endpoint.
+    # With four dimensions the rank-two cutoff is q/2. Match the exact
+    # floating-point tail of the 95% interval, including its rounding.
+    q = 2 * default_fdr_q(0.95)
     tied = [(37, 50)] * 2
     bounds = wilson_interval(37, 50)
     for threshold, expected in [
@@ -95,9 +97,20 @@ def test_bh_uses_directional_equality_at_an_interior_rank(reverse_order):
     ]:
         neutral = [(round(threshold * 50), 50)] * 2
         sample = neutral + tied if reverse_order else tied + neutral
-        result = analyze(_sample(sample), threshold, fdr_q=0.05, resamples=10)
+        result = analyze(_sample(sample), threshold, fdr_q=q, resamples=10)
         for item in result.dimensions:
             assert item.adjusted_verdict is (expected if item.metrics.passes == 37 else Verdict.INDETERMINATE)
+
+
+@pytest.mark.parametrize("n,q", [(390, 3e-17), (389, 6.5e-17)])
+def test_custom_q_survives_conversion_to_a_critical_value(n, q):
+    # Both cutoffs would round to the same confidence (1 - 2*q) and
+    # then back to ~5.55e-17, enough to reverse both decisions.
+    for passes, threshold, side in [(n, 0.85, Verdict.PASS), (0, 0.15, Verdict.FAIL)]:
+        z = (passes / n - threshold) / math.sqrt(threshold * (1 - threshold) / n)
+        expected = side if norm.sf(abs(z)) < q else Verdict.INDETERMINATE
+        result = analyze(_sample([(passes, n)]), threshold=threshold, fdr_q=q, resamples=10)
+        assert result.dimensions[0].adjusted_verdict is expected
 
 
 @pytest.mark.parametrize("q", [1e-22, 0.001, 0.025, 0.05, 0.2, 0.5])

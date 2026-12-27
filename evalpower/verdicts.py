@@ -23,8 +23,8 @@ from .metrics import (
     Interval,
     _wilson_at_rate,
     normal_cdf,
+    normal_ppf,
     pass_rate,
-    z_for_confidence,
 )
 
 __all__ = [
@@ -216,7 +216,9 @@ def _directional_bh(
         alpha = q * (len(candidates) / k)
         confidence = 1.0 - 2.0 * alpha
         if 0.0 < confidence < 1.0:
-            z = z_for_confidence(confidence)
+            # Keep the supplied tail. A round trip through confidence
+            # can change a tiny but representable cutoff substantially.
+            z = -normal_ppf(alpha)
             keep = [
                 i for i in candidates
                 if verdict_from_interval(_wilson_at_rate(metrics[i].rate, metrics[i].n, z), threshold) is direction

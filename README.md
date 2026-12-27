@@ -170,7 +170,9 @@ The Wilson interval inverts the score test. Independently computing the normal t
 
 For example, with one pass in ten trials and the bar set to `wilson_interval(1, 10).upper`, the unadjusted and default single-dimension adjusted verdicts are both `INDETERMINATE`. At a fixed 10% rate the projection first crosses into FAIL at 11 items. An actual run of 11 trials cannot have exactly 1.1 passes.
 
-`analyze` applies Benjamini-Hochberg separately to the PASS and FAIL families. For rank `i` out of `k`, it compares the appropriate Wilson bound at the one-sided cutoff `q * i / k`. The same equality rules apply. At levels without a representable two-sided confidence, it compares score p values directly with `<=` for PASS and `<` for FAIL. The generic `benjamini_hochberg` helper uses the conventional inclusive cutoff for any p-value list. The report retains its adjusted p values for reference. Use the verdict fields for decisions at a boundary.
+`analyze` applies Benjamini-Hochberg separately to the PASS and FAIL families. For rank `i` out of `k`, it compares the appropriate Wilson bound at the one-sided cutoff `q * i / k`. The same equality rules apply. It computes the critical value from that tail directly to avoid rounding away a small cutoff. At levels without a representable two-sided confidence, it compares score p values directly with `<=` for PASS and `<` for FAIL.
+
+Leave `fdr_q` unset to match the interval's tail exactly at rank `k`. Even a separately supplied `0.025` can differ slightly from the computed `(1 - 0.95) / 2`. The generic `benjamini_hochberg` helper uses the conventional inclusive cutoff for any p-value list. The report retains its adjusted p values for reference. Use the verdict fields for decisions at a boundary.
 
 False discovery rate control depends on valid p values and independence or suitable positive dependence. The score test uses a normal approximation. Small samples and discrete counts can move actual error rates away from the nominal level.
 
